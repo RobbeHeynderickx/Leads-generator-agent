@@ -127,7 +127,7 @@ def web_address(url: str) -> str:
 _PLATFORM_PAGE = re.compile(
     rf"(^|\.)({BOOKING_TOOLS}|linktr|ivof|openingsurengids|goudengids|cylex|infobel|"
     r"bizzy|wa|psycholoog|vind-een-psycholoog|vindeentherapeut|desocialekaart|openingsuren|"
-    r"companyweb|solvari|trustup)\.|(^|\.)(ibeauty\.be|vev\.co)$", re.I)
+    r"companyweb|solvari|trustup)\.|(^|\.)(ibeauty\.be|vev\.co|cal\.com)$", re.I)
 
 
 def _plain(text: str) -> str:
@@ -425,6 +425,8 @@ def load(csv_folder: Path, app_folder: Path | None = None, dutch_speaking: bool 
                 row["queries"] = " | ".join(filter(None, (places.get(key, {}).get("queries", ""),
                                                            row.get("query", ""))))
                 row["searched"] = searched
+                row["app_queries"] = places.get(key, {}).get("app_queries", []) + (
+                    [row.get("query", "")] if path.suffix == ".ndjson" else [])
                 places[key] = row
             if where and not where.search(row.get("query", "")):
                 continue

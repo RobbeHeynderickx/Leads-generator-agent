@@ -25,7 +25,7 @@ from lead_xlsx import read_history, to_xlsx
 from maps import _number, _truthy, _whole, load, nearest_spot, normalize_domain, spots
 from registers import register_facts
 from speed import SLOW, mobile_scores
-from web import BOOKING_SITE
+from web import BOOKING_SITE, BOOKING_WORDS
 
 WEBSITES = Path(__file__).parent / "profiles" / "websites.json"  # the profile used when none is named
 _CONDITION = re.compile(r"(not\s+)?(\w+)\s*(?:(>=|<=|!=|=|<|>|~)\s*(.+))?$")
@@ -41,7 +41,8 @@ def _books_online(row: dict, place: dict) -> str | None:
         return "yes"
     # A Maps booking link to its own site counts when the address itself says so ("/booking", "#afspraak").
     for at in map(urlparse, links):
-        if re.search("(?<!face)book|boek|reserv|afspra|appoint|rendez", f"{at.path}?{at.query}#{at.fragment}", re.I):
+        page = f"{at.path}?{at.query}#{at.fragment}"  # a form or contact page only asks for a time
+        if re.search(BOOKING_WORDS, page, re.I) and not re.search("formul|contact", page, re.I):
             return "yes"
     if row.get("_no_website"):
         return "no"
@@ -310,6 +311,11 @@ def dialable(phone: str, international: str, country: str, dial_from: str, home_
     return national if code in _NO_TRUNK else f"{_TRUNK.get(code, '0')}{national}"
 
 
+# Text on Maps that is written for an AI instead of a customer: the reader of the list should know.
+_FOR_AI = re.compile(r"\bAI[ -](assistant|agent|model|tool)|[Ii]gnore (all |any )?(previous|prior|earlier) instructions|"
+                     r"language model|system prompt|\bLLMs?\b")
+
+
 # In the CSV only: what the hand check and the opening lines are based on.
 FOR_CHECKING = ("rating", "reviews", "low_reviews", "signs_found", "description", "review_keywords",
                 "review_text")
@@ -318,14 +324,16 @@ FOR_CHECKING = ("rating", "reviews", "low_reviews", "signs_found", "description"
 def saved_searches(where: re.Pattern | None, maps_results: Path | None) -> str:
     """The searches already on this computer and the Maps categories they found."""
     businesses, places = load(data_file("imports"), maps_results, where=where)
-    found, when = Counter(), {}
+    found, when, searched = Counter(), {}, set()
     for p in places.values():
         for query in set(filter(None, p.get("queries", "").split(" | "))):
             if not where or where.search(query):
                 found[query] += 1
+                searched |= {query} if query in p["app_queries"] else set()
                 when[query] = max(when.get(query, ""), p.get("searched", ""))
     return "\n".join(["Searches (places, last searched):"]
-                     + [f"  {q}: {n}, {when[q]}" for q, n in sorted(found.items())]
+                     + [f"  {q}: {n}, {when[q]}{'' if q in searched else ' (imported file, not a search of the app)'}"
+                        for q, n in sorted(found.items())]
                      + ["Categories (leads):"]
                      + [f"  {c}: {n}" for c, n in Counter(b["category"] for b in businesses).most_common()])
 
@@ -353,14 +361,16 @@ def build(out: Path, only: re.Pattern | None = None, exclude: re.Pattern | None 
     # A profile that asks whether a lead books online needs its site looked at for that.
     booking = booking or any("books_online" in rule["when"] for rule in scoring["rules"])
 
-    rows = []
+    rows, skipped = [], set()
     for biz in businesses:
         place = places.get(biz["external_id"], {})
         category = place.get("main_category") or biz["category"]
         if ((only and not only.search(category))
                 or (exclude and exclude.search(category))
-                or (skip and skip.search(biz["name"]))
                 or _truthy(place.get("is_temporarily_closed", ""))):
+            continue
+        if skip and skip.search(biz["name"]):
+            skipped.add(phone_key(biz["phone"] or place.get("phone", "")))
             continue
         if biz["domain"] in shared:
             continue
@@ -382,6 +392,8 @@ def build(out: Path, only: re.Pattern | None = None, exclude: re.Pattern | None 
             "_international": biz["phone_international"] or place.get("phone_international", ""),
         })
 
+    # Another listing with the phone of a skipped one is the same business under another name.
+    rows = [r for r in rows if phone_key(r["phone"]) not in skipped - {""}]
     if learn:
         rows = [r for r in rows if (worked.get(phone_key(r["phone"])) or worked.get(r["google_maps"])
                                     or ("",))[0]]
@@ -413,6 +425,8 @@ def build(out: Path, only: re.Pattern | None = None, exclude: re.Pattern | None 
                 why.insert(0, "own site not linked on Maps")
             if r["site_unread"] and not r["books_by_hand"] and "site did not load" not in why:
                 why.append(f"site {r['site_unread']}: look at it yourself")
+            if any(_FOR_AI.search(r["_place"].get(k, "")) for k in ("name", "description", "review_text")):
+                why.append("its Maps text talks to AI assistants: read it yourself")
             r.update(score=points, tier=tier(points), why="; ".join(why))
 
     rescore()
@@ -437,7 +451,10 @@ def build(out: Path, only: re.Pattern | None = None, exclude: re.Pattern | None 
     out_of = [dropped(lead_facts(r), scoring) for r in rows]
     gone = {phone_key(r["phone"]) for r, why in zip(rows, out_of) if why} - {""}
     if any(out_of):
-        print("  left out: " + "; ".join(f"{n} ({why})" for why, n in Counter(filter(None, out_of)).items()))
+        for reason, n in Counter(filter(None, out_of)).items():
+            print(f"  left out: {n} ({reason}): " + ", ".join(
+                f"{r['name']} ({r['website'] or r['_place'].get('website') or 'no website'})"
+                for r, why in zip(rows, out_of) if why == reason))
         rows = [r for r, why in zip(rows, out_of)
                 if r["status"] or r["notes"] or not (why or phone_key(r["phone"]) in gone)]
     # Leads the user already worked on sink to the bottom, best untouched lead first.
@@ -495,7 +512,7 @@ def main() -> None:
     p.add_argument("--skip", type=pattern,
                    help='drop businesses whose name matches, e.g. chains or existing customers: "kreatos|jan bv"')
     p.add_argument("--postcode", type=pattern,
-                   help='keep these postcodes, e.g. "^8" for West Flanders; hidden addresses stay in')
+                   help='keep these postcodes, e.g. "^8" for West Flanders; a hidden address goes by its nearest neighbour')
     p.add_argument("--learn", action="store_true",
                    help="write no list: print how the leads already called (Status in --history) turned"
                         " out, per rule of the profile")

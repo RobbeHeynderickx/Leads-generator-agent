@@ -29,21 +29,23 @@ MAX_SECONDS = 40  # for one page, however slowly it trickles in
 BOOKING_TOOLS = (r"salonkee|treatwell|mytreatwell|planity|booksy|fresha|setmore|calendly|zenchef|thefork|"
                  r"resengo|doctoranytime|doctena|doctolib|rosa|qinobi|salonized|optios|crossuite|progenda|"
                  r"simplybook|groomerplanet|posworld|phorest|timify|reservio|supersaas|acuityscheduling|"
-                 r"onlineafspraken")
+                 r"onlineafspraken|trafft")
 BOOKING_SITE = (rf"(^|[/.])(({BOOKING_TOOLS})\.(com|net|be|nl|fr|eu|co|io|app|care|me|uk|it|de)"
-                r"|ibeauty\.be|vev\.co)\b")
+                r"|ibeauty\.be|vev\.co|cal\.com)\b")
+# What a link to a booking page says, in its address or its words.
+BOOKING_WORDS = r"(?<!face)book|boek|afspra|reserv|appoint|rendez"
 
-BOOKING_HINTS = (BOOKING_SITE, r"calendly\.com", r"acuityscheduling", r"schedulicity",
-                 r"squareup\.com/appointments", r"setmore", r"book(ing)?[-_]?now",
-                 r">[^<>\"{}]{0,80}\bbook (now|online)",  # as shown text: every Wix page names a "Book Online" part
-                 r"schedule[-_]?(an?[-_])?(appointment|estimate|consultation)",
-                 r"housecallpro", r"getjobber\.com", r"servicetitan",
-                 # used in Belgium, the Netherlands and France
-                 r"salonkee|treatwell|planity|booksy|fresha\.com|salonized|optios\.net|crossuite",
-                 r"progenda|doctoranytime|doctena|doctolib|qinobi|rosa\.be|simplybook|appointlet",
-                 r"online[ -](een )?(afspra|agenda|(in)?boek|reserver)|boek nu|(boek|reserveer) online|/book-online|\.as\.me\b",
-                 r"href=[\"'][^\"']*/(booking|boek-|boekuw|reserveer|reserveren)",
-                 r"(afspraak|afspraken)( maken)? online|rendez-vous en ligne")
+# In the HTML of a page: a system it loads or links to.
+BOOKING_SYSTEMS = (BOOKING_SITE, r"\bbookly|ameliabooking|/book-online|\.as\.me\b",
+                   r"calendly\.com|acuityscheduling|schedulicity|squareup\.com/appointments|setmore",
+                   r"housecallpro|getjobber\.com|servicetitan",
+                   r"salonkee|treatwell|planity|booksy|fresha\.com|salonized|optios\.net|crossuite",
+                   r"progenda|doctoranytime|doctena|doctolib|qinobi|rosa\.be|simplybook|appointlet")
+# In what a visitor of the homepage reads. "Boek nu" alone is not here: it often leads to a request form.
+BOOKING_TEXT = (r"online[ -](een )?(afspra|agenda|(in)?boek|reserver)|(boek|reserveer)( nu)? online|\bbook online",
+                r"(afspraak|afspraken)( maken| boeken)? online|rendez-vous en ligne|book (your |an )?appointment online")
+# In the address of a page of its own.
+BOOKING_PATH = r"/(booking|book|boek-|boekuw|reserveer|reserveren|online-?(agenda|afspra|boek|reserv))"
 
 
 def _strip_code(html: str) -> str:

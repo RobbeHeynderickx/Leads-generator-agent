@@ -40,8 +40,14 @@ def _public_address(value: str) -> str:
     return str(address)
 
 
+# Seconds between two requests to one server. A website builder has hundreds of small businesses on
+# one address and drops connections after some 40 quick requests: live sites then looked dead.
+PACE = 0.5
+
+
 class PublicHTTPTransport(httpx.AsyncBaseTransport):
     def __init__(self):
+        self._next: dict[str, float] = {}
         # Different domains may resolve to the same IP. Do not reuse a TLS
         # connection checked for one domain for a different domain's request.
         self._transport = httpx.AsyncHTTPTransport(
@@ -90,6 +96,12 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
         except OSError as exc:
             raise httpx.ConnectError("Website DNS resolution failed", request=request) from exc
 
+        turn = max(monotonic(), self._next.get(addresses[0], 0.0))
+        self._next[addresses[0]] = turn + PACE
+        wait = turn - monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+            deadline += wait  # waiting for its turn is not the server being slow
         headers = request.headers.copy()
         headers["Host"] = url.netloc.decode("ascii")
         for index, address in enumerate(addresses):

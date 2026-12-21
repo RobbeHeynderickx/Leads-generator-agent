@@ -103,7 +103,7 @@ python -X utf8 lead_list.py --only "dentist|orthodontist" --where "lyon" --dial-
 | `--dial-from CC` | Your country: its numbers are written as you dial them at home, others with their `+code` |
 | `--country CODES` | Keep places in these countries, e.g. `FR` or `BE,NL` |
 | `--postcode REGEX` | Keep these postcodes, e.g. `"^69"`; a lead that hides its address goes by its nearest neighbour's |
-| `--skip REGEX` | Drop businesses by name, e.g. chains or existing customers |
+| `--skip REGEX` | Drop businesses by name, with every listing of the same phone, e.g. chains or existing customers |
 | `--saved` | Write no list: print the searches already saved (for `--where`) and the categories they found |
 | `--dutch-speaking` | Keep only Flanders and the Netherlands |
 | `--booking` | Also read whether a site has online booking and a fresh sitemap, for profiles that score those gaps (a `books_online` rule turns it on by itself) |

@@ -28,8 +28,8 @@ from html import unescape
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
-from maps import HOST, normalize_domain
-from web import BOOKING_HINTS, Fetcher
+from maps import HOST, is_junk, normalize_domain
+from web import BOOKING_PATH, BOOKING_SYSTEMS, BOOKING_TEXT, BOOKING_WORDS, Fetcher
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 STALE_DAYS = 365  # a sitemap whose newest page is older than this reads as a neglected site
@@ -164,11 +164,56 @@ def _seen(pattern: str, home: str) -> str:
     return " ".join(home[max(0, m.start() - 25):m.end() + 25].split()) or pattern if m else ""
 
 
+def _booking_page(page: Path) -> Path:
+    """Where the pages behind a homepage's booking links are kept ("~" is in no host name)."""
+    return page.with_name(page.name.replace(".html.gz", "~booking.html.gz"))
+
+
+def _link(site: str, href: str) -> str:
+    try:
+        return urljoin(site + "/", unescape(href).strip())
+    except ValueError:  # "http://[x": one malformed link must not lose the site
+        return ""
+
+
+def _booking_links(site: str, home: str) -> list[tuple[str, str]]:
+    """(address, words) of the links on a homepage that are about booking."""
+    out: list[tuple[str, str]] = []
+    for tag in re.finditer(r"(?i)<a\b[^<>]*>", home):
+        href = re.search(r"(?i)\bhref=[\"']([^\"'#]+)", tag.group())
+        words = " ".join(_text(home[tag.end():tag.end() + 300].split("</a", 1)[0]).split())
+        if href and re.search(BOOKING_WORDS, f"{href[1]} {words}", re.I):
+            link = (_link(site, href[1]), words)
+            if link[0] and link not in out:
+                out.append(link)
+    return out
+
+
+def _takes_bookings(domain: str, home: str, booking: str) -> bool:
+    """Whether a homepage, or the pages behind its booking links, lead to online booking."""
+    text = " ".join(_text(home).split())
+    if (any(re.search(p, page, re.I) for p in BOOKING_SYSTEMS for page in (home, booking))
+            or any(re.search(p, text, re.I) for p in BOOKING_TEXT)):
+        return True
+    for url, words in _booking_links(f"https://{domain}", home):
+        host = normalize_domain(url) if url.startswith("http") else ""
+        if host.endswith(domain) and re.search(BOOKING_PATH + r"[\w-]*/?$", urlparse(url).path, re.I):
+            return True
+        # A booking button to somebody else's site is a booking system, also when it isn't a known one.
+        if (host and re.search(BOOKING_WORDS, words, re.I) and not is_junk(host) and "whatsapp" not in host
+                and host != "wa.me" and not host.endswith(domain) and not domain.endswith(host)):
+            return True
+    return False
+
+
 async def _site_info(pc: Fetcher, domain: str, today: date, extras: bool = False,
                      page: Path | None = None, url: str = "") -> dict:
     site, home = await pc._resolve_site(domain, url)
     if page:
         _keep(page, home)  # empty when it could not be read
+    if page and extras:
+        links = dict.fromkeys(u for u, _ in _booking_links(site, home) if normalize_domain(u).endswith(domain))
+        _keep(_booking_page(page), "\n".join([await pc._get(u) for u in list(links)[:2]]))
     if not home:
         if domain.lower().removeprefix("www.") in pc.challenged | pc.refused:
             # a bot check or a refusal, not a broken site
@@ -182,7 +227,7 @@ async def _site_info(pc: Fetcher, domain: str, today: date, extras: bool = False
         return info
     links: list[str] = []
     for href in re.findall(r'(?i)href=["\']([^"\'#]+)', home):
-        url = urljoin(site + "/", href.strip())
+        url = _link(site, href)
         host = (urlparse(url).hostname or "").lower()
         if host.endswith(domain) and _LEGAL_LINK.search(href) and url not in links:
             links.append(url)
@@ -243,7 +288,7 @@ def _fresh(entry, today: date, extras: bool = False, page: Path | None = None) -
         return False
     # Read before emails or --booking were collected, or its homepage was kept: read once more.
     return ("emails" in entry and (not extras or "sitemap_age" in entry)
-            and (page is None or page.exists()))
+            and (page is None or page.exists() and (not extras or _booking_page(page).exists())))
 
 
 def site_info(domains: set[str], cache: Path | None = None, today: date | None = None,
@@ -294,7 +339,7 @@ def site_info(domains: set[str], cache: Path | None = None, today: date | None =
     for d in domains:
         entry = known.get(d) if isinstance(known.get(d), dict) else {}
         gaps = ["site did not load"] if "dead" in entry else list(entry.get("gaps", []))
-        # shortcut: only the homepage is looked at, read more pages if signs or booking get missed.
+        # shortcut: signs are looked for on the homepage only, booking also behind its booking links.
         home = (gzip.decompress(pages[d].read_bytes()).decode("utf-8")
                 if look and d in pages and entry and "dead" not in entry and pages[d].exists() else "")
         # What a thin page shows counts; what it lacks may only be missing until its JavaScript runs.
@@ -302,7 +347,9 @@ def site_info(domains: set[str], cache: Path | None = None, today: date | None =
                   else "needs a browser to show" if len(_text(home).split()) < THIN_PAGE else "")
         books = None
         if extras and home:
-            books = any(re.search(p, home, re.I) for p in BOOKING_HINTS) or (None if unread else False)
+            behind = _booking_page(pages[d])
+            books = (_takes_bookings(d, home, gzip.decompress(behind.read_bytes()).decode("utf-8")
+                                     if behind.exists() else "") or (None if unread else False))
         if extras and "dead" not in entry:
             if books is False:
                 gaps.append("no online booking")
