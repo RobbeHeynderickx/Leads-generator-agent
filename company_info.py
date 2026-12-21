@@ -28,6 +28,7 @@ from html import unescape
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
+from maps import HOST, normalize_domain
 from web import BOOKING_HINTS, Fetcher
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -71,9 +72,11 @@ def btw_in(text: str) -> str:
     return ""
 
 
+# The patterns that read a page must stay fast on one that is built to be slow: a tag nobody closes
+# runs to the end of the page (as in a browser), and no part is tried again from every letter.
 def _text(html: str) -> str:
-    html = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", html or "")
-    return unescape(re.sub(r"(?s)<[^>]+>", " ", html))
+    html = re.sub(r"(?is)<(script|style)\b.*?(</\1>|\Z)", " ", html or "")
+    return unescape(re.sub(r"(?s)<[^>]+(>|\Z)", " ", html))
 
 
 # Country calling codes of one or two digits; every other code has three (ITU E.164, prefix-free).
@@ -103,7 +106,7 @@ _BUILDING = re.compile(r"(?i)under construction|in opbouw|binnenkort online|comi
 _COPYRIGHT = re.compile(r"(?i)(?:©|&copy;|copyright)\D{0,20}(?:\d{4}\s*[-–]\s*)?(20\d{2})")
 
 
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,6}[A-Za-z]{2,24}")
 _NOT_EMAIL = re.compile(r"(?i)\.(png|jpe?g|gif|svg|webp|css|js)$|example\.|sentry|wixpress|"
                         r"@(domain|email|e-?mail|yourdomain|votredomaine)\.|^(u00|x00)")
 
@@ -125,7 +128,7 @@ def site_gaps(site: str, home: str, this_year: int) -> list[str]:
     gaps = []
     if _BUILDING.search(text := _text(home)) and len(text.split()) < 300:
         gaps.append("site under construction")
-    if not re.search(r"(?i)<meta[^>]+name=[\"']viewport", home):
+    if not re.search(r"(?i)<meta\b[^<>]*\bname=[\"']viewport", home):
         gaps.append("not mobile-friendly")
     if site.startswith("http://"):
         gaps.append("no https")
@@ -167,8 +170,8 @@ async def _site_info(pc: Fetcher, domain: str, today: date, extras: bool = False
     if page:
         _keep(page, home)  # empty when it could not be read
     if not home:
-        if domain.lower().removeprefix("www.") in pc.challenged:
-            # a bot check, not a broken site
+        if domain.lower().removeprefix("www.") in pc.challenged | pc.refused:
+            # a bot check or a refusal, not a broken site
             return {"btw": "", "gaps": [], "emails": [], "at": str(today), "sitemap_age": None}
         return {"dead": str(today), "url": url}
     info = {"btw": btw_in(_text(home)), "gaps": site_gaps(site, home, today.year),
@@ -262,7 +265,7 @@ def site_info(domains: set[str], cache: Path | None = None, today: date | None =
     today = today or date.today()
     known = _load(cache)
     signs = signs or {}
-    pages = {d: cache.parent / "pages" / f"{d}.html.gz" for d in domains if d}
+    pages = {d: cache.parent / "pages" / f"{d}.html.gz" for d in domains if HOST.fullmatch(d)}
     look = bool(signs or extras)
     urls = urls or {}
     todo = sorted(d for d in pages if not _fresh(known.get(d), today, extras, pages[d] if look else None)
@@ -293,7 +296,7 @@ def site_info(domains: set[str], cache: Path | None = None, today: date | None =
         gaps = ["site did not load"] if "dead" in entry else list(entry.get("gaps", []))
         # shortcut: only the homepage is looked at, read more pages if signs or booking get missed.
         home = (gzip.decompress(pages[d].read_bytes()).decode("utf-8")
-                if look and d and entry and "dead" not in entry and pages[d].exists() else "")
+                if look and d in pages and entry and "dead" not in entry and pages[d].exists() else "")
         # What a thin page shows counts; what it lacks may only be missing until its JavaScript runs.
         unread = ("" if not (look and d) else "did not load" if "dead" in entry else "could not be read" if not home
                   else "needs a browser to show" if len(_text(home).split()) < THIN_PAGE else "")
@@ -436,6 +439,9 @@ def main() -> None:
     key, number = phone_key(args.phone or ""), re.sub(r"\D", "", args.number)
     if not key:
         p.error("give the lead's phone number (at least 7 digits)")
+    site = normalize_domain(args.site)
+    if args.site and "." not in site:
+        p.error("that is not a website address")
     if number and not valid_number(number.zfill(10)):
         p.error("that enterprise number fails its check digits")
     if not (number or args.site or args.pitch or args.started or args.legal_form or args.owner or args.books_online):
@@ -446,7 +452,7 @@ def main() -> None:
             books_online=args.books_online)
     if args.site:
         data = _load(data_file("hidden-sites.json"))
-        data[key] = urlparse(args.site if "://" in args.site else f"https://{args.site}").netloc.removeprefix("www.")
+        data[key] = site
         _save(data_file("hidden-sites.json"), data)
     print(f"recorded for {args.phone}")
 

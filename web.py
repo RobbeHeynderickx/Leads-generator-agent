@@ -5,8 +5,8 @@ bot-challenge detection and http/https/www fallbacks. Sellbird is AGPL-3.0; see 
 """
 from __future__ import annotations
 
+import asyncio
 import logging
-import random
 import re
 from urllib.parse import urlparse
 
@@ -16,14 +16,13 @@ from public_http import public_http_client
 
 logger = logging.getLogger("leads.web")
 
-USER_AGENTS = [
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
-]
+# One identity for every run: picked at random, a site that refuses one of them was dead on some days only.
+USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36")
 
 TIMEOUT = httpx.Timeout(connect=8.0, read=12.0, write=8.0, pool=8.0)
+MAX_PAGE = 5_000_000  # bytes read of one page, unpacked; the largest real homepages are about 1 MB
+MAX_SECONDS = 40  # for one page, however slowly it trickles in
 
 # Booking systems: a page on one, or a link to one, means the business takes bookings online.
 # shortcut: a fixed list, add a system when a lead turns out to use it.
@@ -114,11 +113,13 @@ class Fetcher:
         # Hosts that answered with a bot challenge (SiteGround's 202,
         # Cloudflare's "Just a moment...") rather than a page.
         self.challenged: set[str] = set()
+        # Hosts that said no to this reader (401, 403, 429): not proof that the site is broken.
+        self.refused: set[str] = set()
 
     async def __aenter__(self):
         self._client = public_http_client(
             timeout=TIMEOUT,
-            headers={"User-Agent": random.choice(USER_AGENTS),
+            headers={"User-Agent": USER_AGENT,
                      "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
         )
         return self
@@ -128,21 +129,29 @@ class Fetcher:
             await self._client.aclose()
 
     async def _get(self, url: str) -> str:
+        body = bytearray()
         try:
-            resp = await self._client.get(url)
-        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:  # InvalidURL: a malformed redirect
+            async with asyncio.timeout(MAX_SECONDS), self._client.stream("GET", url) as resp:
+                async for chunk in resp.aiter_bytes():
+                    body += chunk
+                    if len(body) >= MAX_PAGE:
+                        break
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError, TimeoutError) as e:  # InvalidURL: a malformed redirect
             logger.debug(f"fetch failed {url}: {e}")
             return ""
-        if resp.status_code in (200, 202, 403, 429, 503) and looks_like_challenge(
-                resp.text or "", resp.status_code):
-            self.challenged.add(urlparse(url).netloc.lower().removeprefix("www."))
+        ctype = resp.headers.get("content-type", "")
+        text = httpx.Response(200, headers={"content-type": ctype}, content=bytes(body[:MAX_PAGE])).text
+        host = urlparse(url).netloc.lower().removeprefix("www.")
+        if resp.status_code in (200, 202, 403, 429, 503) and looks_like_challenge(text, resp.status_code):
+            self.challenged.add(host)
             return ""
+        if resp.status_code in (401, 403, 429):
+            self.refused.add(host)
         if resp.status_code != 200:
             return ""
-        ctype = resp.headers.get("content-type", "")
         if "html" not in ctype and "xml" not in ctype and "text" not in ctype:
             return ""
-        return resp.text
+        return text
 
     async def _resolve_site(self, domain: str, url: str = "") -> tuple[str, str]:
         """Return (working base url, homepage html), or ("", "") if none work.

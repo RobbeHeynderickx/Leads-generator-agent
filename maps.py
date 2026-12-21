@@ -91,6 +91,10 @@ JUNK_NAME_PATTERNS = tuple(re.compile(p, re.I) for p in (
 ))
 
 
+# What a host name can hold. It names a file in the cache too, so no slashes of either kind.
+HOST = re.compile(r"[\w.-]+")
+
+
 def normalize_domain(url_or_domain: str) -> str:
     """A bare, lowercase, www-less hostname — the entity-resolution key.
 
@@ -102,8 +106,20 @@ def normalize_domain(url_or_domain: str) -> str:
     raw = url_or_domain.strip().lower()
     if "://" not in raw:
         raw = "http://" + raw
-    host = (urlparse(raw).hostname or "").strip(".")
+    try:
+        host = (urlparse(raw).hostname or "").strip(".")
+    except ValueError:  # "http://[x"
+        return ""
+    if not HOST.fullmatch(host):
+        return ""
     return host[4:] if host.startswith("www.") else host
+
+
+def web_address(url: str) -> str:
+    """The address when it is one of a website, else "": no file:, javascript: or mailto:, and a host
+    that can exist. What a business filled in on Maps is not to be trusted."""
+    other = re.match(r"(?!https?:)[a-z][a-z0-9+.-]*:(?!\d)", url.strip(), re.I)
+    return "" if other or not normalize_domain(url) else url
 
 
 # Local patch: booking, link-in-bio and listing hosts a small business uses in
@@ -269,10 +285,12 @@ def _booking_links(raw: dict) -> list[str]:
     own, links = normalize_domain(_flat(raw.get("website"))), []
     for kind in ("reservations", "order_online_links"):
         for link in _dicts(raw, kind):
-            url = _flat(link.get("link") or link.get("source"))
+            url = web_address(_flat(link.get("link") or link.get("source")))
+            if not url:
+                continue
             at = urlparse(re.sub(r"(?<=[?&])(utm_\w+|gclid|fbclid)=[^&#]*&?", "", url if "://" in url else f"http://{url}"))
             homepage = normalize_domain(url) == own and not (at.path.strip("/") or at.query or at.fragment)
-            if url and url not in links and (not homepage or re.search(BOOKING_SITE, url, re.I)):
+            if url not in links and (not homepage or re.search(BOOKING_SITE, url, re.I)):
                 links.append(url)
     return links
 
@@ -390,6 +408,8 @@ def load(csv_folder: Path, app_folder: Path | None = None, dutch_speaking: bool 
     for path in files:
         rows = list(omkar_rows(path))  # one search's results: a few MB at most
         searched = str(date.fromtimestamp(path.stat().st_mtime))
+        for row in rows:
+            row["website"] = web_address(row.get("website", ""))
         # A place that hides its address has no country: it takes the one most places of its search have.
         by_query: dict[str, Counter] = {}
         for row in rows:

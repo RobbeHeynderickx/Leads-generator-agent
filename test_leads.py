@@ -303,6 +303,74 @@ def test_towns():
     assert nearest_spot({}, grid) is None
 
 
+def test_hostile_data():
+    """What strangers put on Maps or on a website can't run, escape its folder, or hang a build."""
+    import asyncio
+    import csv as csvmod
+    import gzip
+    import time
+    import httpx
+    import web
+    from openpyxl import load_workbook
+    from company_info import btw_in, emails_in, site_gaps, site_info, _text
+    from lead_xlsx import to_xlsx
+    from maps import normalize_domain, web_address
+    for url in ("file://x.example/a.exe", "javascript://x.example/%0aalert(1)", "javascript:alert(1)", "mailto:a@x.be",
+                "http://..\\..\\x.example", "http://a.example\\..\\x.example", "http://[x", "http://a b.be", ""):
+        assert web_address(url) == "", url
+    for url in ("https://jan.be/x", "http://WWW.Jan.be", "jan.be", "www.jan.be:8080/x", "https://café.be"):
+        assert web_address(url) == url and normalize_domain(url)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        rows = [_row(str(i), f"=1+{i}", f"Markt {i}, 9000 Gent, Belgium", site,
+                     order_online_links=[{"link": "http://[x"}, {"link": "file://x.example/y"}])
+                for i, site in enumerate(("file://x.example/a.exe", "http://[x", "https://jan.be"))]
+        (tmp / "1.ndjson").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+        businesses, places = load(tmp / "none", tmp)
+        assert [b["website"] for b in businesses] == ["", "", "https://jan.be"]
+        for place in places.values():
+            assert lead_facts({"_place": place})["books_online"] is None and place["booking_links"] == ""
+        # A formula stays text, and only a web address can be clicked.
+        with (tmp / "l.csv").open("w", newline="", encoding="utf-8-sig") as fh:
+            w = csvmod.DictWriter(fh, ["score", "name", "notes", "website", "google_maps"], delimiter=";")
+            w.writeheader()
+            w.writerow({"score": "90", "name": '=HYPERLINK("https://x.example")', "notes": "#N/A",
+                        "website": "file://x.example/a.exe", "google_maps": "https://maps.google.com/x"})
+        cells = {c.column_letter: c for c in load_workbook(to_xlsx(tmp / "l.csv")).active[2]}
+        assert not any(c.data_type in ("f", "e") for c in cells.values())
+        assert [c.hyperlink.target for c in cells.values() if c.hyperlink] == ["https://maps.google.com/x"]
+        # An odd domain names no file outside the cache.
+        deep = tmp / "a/b/data"
+        real, web.Fetcher._get = web.Fetcher._get, lambda self, url: asyncio.sleep(0, "")
+        try:
+            assert site_info({"x\\..\\..\\..\\out.example"}, deep / "c.json", extras=True)
+        finally:
+            web.Fetcher._get = real
+        assert not [f for f in tmp.rglob("*.gz")]
+    # Pages built to be slow are read in a moment. (Before: minutes.)
+    start = time.time()
+    for page in ("<script " * 40000, "<meta " * 40000, "<" * 40000, "a" * 40000 + "@" + "a." * 40000, "a" * 200000):
+        _text(page), site_gaps("https://x", page, 2026), emails_in(page), btw_in(page)
+    assert time.time() - start < 5
+    assert _text("<p>Dag</p><script>x</script> <b>Jan</b>").split() == ["Dag", "Jan"]
+    assert emails_in("Mail jan.peeters@mail.kapper-jan.be.") == ["jan.peeters@mail.kapper-jan.be"]
+
+    def fetch(answer, url="https://x.example"):
+        async def go():
+            async with web.Fetcher() as pc:
+                await pc._client.aclose()
+                pc._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: answer))
+                return await pc._get(url), pc
+        return asyncio.run(go())
+    html = {"content-type": "text/html; charset=iso-8859-1"}
+    bomb = gzip.compress(b"<p>a</p>" * 5_000_000)
+    assert len(fetch(httpx.Response(200, headers={**html, "content-encoding": "gzip"}, content=bomb))[0]) == web.MAX_PAGE
+    assert fetch(httpx.Response(200, headers=html, content="café".encode("latin-1")))[0] == "café"
+    # A refusal is not a broken site.
+    page, pc = fetch(httpx.Response(403, headers=html, content=b"no"), "https://www.x.example")
+    assert page == "" and pc.refused == {"x.example"} and not pc.challenged
+
+
 def test_call_results():
     import re
     profile = {"rules": [{"when": "site = none", "points": 40}, {"when": "reviews >= 20", "points": 30}]}
@@ -482,7 +550,7 @@ def test_phone():
 
 if __name__ == "__main__":
     for test in (test_load, test_score, test_profile, test_maps_extras, test_site_signs, test_books_online,
-                 test_booking_hints, test_site_under_a_path, test_towns, test_call_results, test_filters,
+                 test_booking_hints, test_site_under_a_path, test_towns, test_hostile_data, test_call_results, test_filters,
                  test_domain_guesses, test_dialable, test_emails_and_names,
                  test_recheck, test_review_fixes, test_phone):
         test()

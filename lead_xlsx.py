@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -78,17 +79,19 @@ def to_xlsx(src: Path, out: Path | None = None) -> Path:
     for i, row in enumerate(rows, start=2):
         lines = 1
         for j, key in enumerate(keys, start=1):
-            value, (_, width, wrap) = row[key], COLUMNS[key]
+            value, (_, width, wrap) = ILLEGAL_CHARACTERS_RE.sub("", row[key]), COLUMNS[key]
+            link = re.match(r"https?://", value, re.I)  # nothing else gets clickable: file:// runs or leaks
             cell = ws.cell(i, j)
             if key in ("score", "places_at_address") and value.isdigit():
                 cell.value = int(value)
-            elif value and key in LINKS:
+            elif link and key in LINKS:
                 cell.value, cell.hyperlink, cell.style = LINKS[key], value, "Hyperlink"
-            elif value and key == "website":
+            elif link and key == "website":
                 cell.value, cell.hyperlink, cell.style = _site_label(value), value, "Hyperlink"
             else:
-                # Phone stays text, so its leading 0 survives; control characters Excel refuses go.
-                cell.value = ILLEGAL_CHARACTERS_RE.sub("", value)
+                # Always text: a phone keeps its leading 0, and a name like "=1+1" is no formula.
+                cell.value = value
+                cell.data_type = "s"
             cell.alignment = Alignment(wrap_text=wrap, vertical="top")
             if wrap:
                 lines = max(lines, _lines(value, width))
