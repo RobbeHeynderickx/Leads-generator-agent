@@ -26,7 +26,7 @@ It works as a plugin for [Claude Code](https://claude.com/claude-code), which ru
 
 ## What a lead scores
 
-A profile is a JSON file that says what is sold, who the ideal customer is, and how many points each fact about a lead is worth: its Maps category, reviews and rating, what customers write in those reviews, whether it has a website and what is wrong with it, whether it runs ads, how long the company exists, and so on. A profile can also name things to look for on each lead's homepage, such as a booking tool or a webshop platform. Claude writes one for each product you agree on and keeps it in the data folder under `profiles/`. The format and the full list of facts are in [skills/leads/SKILL.md](skills/leads/SKILL.md), under "Profiles".
+A profile is a JSON file that says what is sold, who the ideal customer is, and how many points each fact about a lead is worth: its Maps category, reviews and rating, what customers write in those reviews, whether it has a website and what is wrong with it, whether it runs ads, how long the company exists, and so on. A profile can also name things to look for on each lead's homepage, such as a webshop platform or a jobs page, and leave out leads you don't want at all, such as those that already take bookings online. Claude writes one for each product you agree on and keeps it in the data folder under `profiles/`. The format and the full list of facts are in [skills/leads/SKILL.md](skills/leads/SKILL.md), under "Profiles".
 
 The built-in profile, [profiles/websites.json](profiles/websites.json), scores for selling websites:
 
@@ -97,16 +97,16 @@ python -X utf8 lead_list.py --only "dentist|orthodontist" --where "lyon" --dial-
 | Option | What it does |
 |---|---|
 | `--profile FILE` | The profile to score with (default `profiles/websites.json`) |
-| `--only REGEX` | Keep these Maps categories, e.g. `"dentist\|orthodontist"` |
+| `--only REGEX` | Keep these main Maps categories, e.g. `"dentist\|orthodontist"` |
 | `--exclude REGEX` | Drop these categories, e.g. shops: `"store\|shop\|supplier"` |
 | `--where REGEX` | Keep places found by searches in these cities, e.g. `"lyon\|grenoble"` |
 | `--dial-from CC` | Your country: its numbers are written as you dial them at home, others with their `+code` |
 | `--country CODES` | Keep places in these countries, e.g. `FR` or `BE,NL` |
-| `--postcode REGEX` | Keep these postcodes, e.g. `"^69"`; leads that hide their address stay in |
+| `--postcode REGEX` | Keep these postcodes, e.g. `"^69"`; a lead that hides its address goes by its nearest neighbour's |
 | `--skip REGEX` | Drop businesses by name, e.g. chains or existing customers |
 | `--saved` | Write no list: print the searches already saved (for `--where`) and the categories they found |
 | `--dutch-speaking` | Keep only Flanders and the Netherlands |
-| `--booking` | Also read whether a site has online booking and a fresh sitemap, for profiles that score them |
+| `--booking` | Also read whether a site has online booking and a fresh sitemap, for profiles that score those gaps (a `books_online` rule turns it on by itself) |
 | `--speed N` | Check the N best leads with a website on PageSpeed (default 30; needs the key) |
 | `--history FOLDER` | Carry Status and Notes over from the Excel lists in this folder |
 | `--learn` | Write no list: print how the leads you called (a Status in `--history`) turned out, per rule of the profile |
@@ -121,6 +121,8 @@ Record what you find out by hand, and it lands in the next build:
 python company_info.py "<phone>" --site example.com
 python company_info.py "<phone>" --pitch "201 reviews at 4.9, but only a Facebook page"
 python company_info.py --pitches pitches.json
+python company_info.py "<phone>" --books-online yes
+python company_info.py "<phone>" --owner "Jan Voorbeeld"
 python company_info.py "<phone>" --number 0203.201.340 --started 2019-04-01 --legal-form BV
 ```
 

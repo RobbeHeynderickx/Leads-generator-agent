@@ -22,13 +22,30 @@ from urllib.parse import urlparse
 
 from company_info import company_columns, data_file, hidden_sites, phone_key, use_data
 from lead_xlsx import read_history, to_xlsx
-from maps import _number, _truthy, _whole, load, normalize_domain
+from maps import _number, _truthy, _whole, load, nearest_spot, normalize_domain, spots
 from registers import register_facts
 from speed import SLOW, mobile_scores
+from web import BOOKING_SITE
 
 WEBSITES = Path(__file__).parent / "profiles" / "websites.json"  # the profile used when none is named
 _CONDITION = re.compile(r"(not\s+)?(\w+)\s*(?:(>=|<=|!=|=|<|>|~)\s*(.+))?$")
 _COMPARE = {">=": operator.ge, "<=": operator.le, "<": operator.lt, ">": operator.gt}
+
+
+def _books_online(row: dict, place: dict) -> str | None:
+    """"yes", "no", or None when that isn't known: its site could not be read, or nobody looked."""
+    if row.get("books_by_hand"):
+        return row["books_by_hand"]
+    links = list(filter(None, place.get("booking_links", "").split(", ")))
+    if any(re.search(BOOKING_SITE, link, re.I) for link in (place.get("website", ""), *links)):
+        return "yes"
+    # A Maps booking link to its own site counts when the address itself says so ("/booking", "#afspraak").
+    for at in map(urlparse, links):
+        if re.search("(?<!face)book|boek|reserv|afspra|appoint|rendez", f"{at.path}?{at.query}#{at.fragment}", re.I):
+            return "yes"
+    if row.get("_no_website"):
+        return "no"
+    return {True: "yes", False: "no"}.get(row.get("site_books"))
 
 
 def lead_facts(row: dict, today: date | None = None) -> dict:
@@ -46,6 +63,8 @@ def lead_facts(row: dict, today: date | None = None) -> dict:
             "site_page": urlparse(presence).netloc.removeprefix("www."),
             "gaps": list(row.get("site_gaps") or []),
             "site_signs": row.get("site_signs", []),  # None: it has a site, but it could not be read
+            "site_unread": row.get("site_unread", ""),
+            "books_online": _books_online(row, place),
             "reviews": _whole(place.get("reviews", "")) or 0,
             "rating": _number(place.get("rating", "")),
             "review_days": ((today - date.fromisoformat(latest)).days
@@ -76,8 +95,10 @@ def _holds(text: str, facts: dict) -> str:
     """The words to show when the condition holds for this lead, "" when it doesn't."""
     negate, name, op, want = _condition(text)
     have = facts.get(name, "")
-    if op and have is None:
+    if have is None and (op or name in ("site_signs", "books_online")):
         return ""  # unknown: neither the condition nor its "not" holds
+    if negate and name in ("site_signs", "gaps") and facts.get("site_unread"):
+        return ""  # not seen on a page that could not be judged: that proves nothing
     shown = text
     if op is None:
         ok = bool(have) and str(have).strip().lower() not in ("false", "no", "0")
@@ -102,8 +123,9 @@ def load_profile(path: Path) -> dict:
         raise SystemExit(f"profile {path}: {err!r}. It must be a JSON file with a \"rules\" list.")
     for rule in rules:
         if not isinstance(rule, dict) or not isinstance(rule.get("when"), str) \
-                or not isinstance(rule.get("points", rule.get("max")), (int, float)):
-            raise SystemExit(f'profile {path}: every rule needs "when" and a number under "points" or "max": {rule}')
+                or not (rule.get("drop") is True or isinstance(rule.get("points", rule.get("max")), (int, float))):
+            raise SystemExit(f'profile {path}: every rule needs "when" and a number under "points" or "max",'
+                             f' or "drop": true: {rule}')
     signs = profile.setdefault("site_signs", {})
     try:
         for pattern in signs.values():
@@ -134,6 +156,12 @@ def check_profile(profile: dict, known: set[str]) -> None:
                                  f' Signs: {", ".join(signs) or "none"}')
 
 
+def dropped(facts: dict, profile: dict) -> str:
+    """Why the profile leaves this lead out of the list, "" when it stays."""
+    return next((rule.get("why") or rule["when"] for rule in profile["rules"] if rule.get("drop")
+                 and all(_holds(text, facts) for text in rule["when"].split(" and "))), "")
+
+
 def _counted(facts: dict, profile: dict):
     """The rules that count for this lead, top to bottom: (rule, the points it adds here, its why).
 
@@ -142,7 +170,7 @@ def _counted(facts: dict, profile: dict):
     """
     bands, groups = set(), Counter()
     for rule in profile["rules"]:
-        if rule.get("band") in bands:
+        if rule.get("drop") or rule.get("band") in bands:
             continue
         shown = [_holds(text, facts) for text in rule["when"].split(" and ")]
         if not all(shown):
@@ -211,6 +239,8 @@ def call_results(rows: list[dict], profile: dict, good: re.Pattern | None, bad: 
             "", "Rules of the profile (points):"]
     hits = {s: Counter(id(rule) for f in sides[s] for rule, _, _ in _counted(f, profile)) for s in sides}
     for rule in profile["rules"]:
+        if rule.get("drop"):
+            continue
         out.append(line(f'{rule["when"]} ({rule.get("points", "max %s" % rule.get("max"))})',
                         {s: hits[s][id(rule)] for s in sides}))
     out += ["", "Facts:"]
@@ -297,7 +327,7 @@ def saved_searches(where: re.Pattern | None, maps_results: Path | None) -> str:
     return "\n".join(["Searches (places, last searched):"]
                      + [f"  {q}: {n}, {when[q]}" for q, n in sorted(found.items())]
                      + ["Categories (leads):"]
-                     + [f"  {c}: {n}" for c, n in Counter(b["category"] for b in businesses).most_common(80)])
+                     + [f"  {c}: {n}" for c, n in Counter(b["category"] for b in businesses).most_common()])
 
 
 def build(out: Path, only: re.Pattern | None = None, exclude: re.Pattern | None = None,
@@ -319,6 +349,9 @@ def build(out: Path, only: re.Pattern | None = None, exclude: re.Pattern | None 
     shared = _shared_sites(places)
     # How many Maps places share an address: a group practice or medical centre.
     at_address = Counter(_address_key(p.get("address", "")) for p in places.values())
+    grid = spots(places)
+    # A profile that asks whether a lead books online needs its site looked at for that.
+    booking = booking or any("books_online" in rule["when"] for rule in scoring["rules"])
 
     rows = []
     for biz in businesses:
@@ -327,13 +360,19 @@ def build(out: Path, only: re.Pattern | None = None, exclude: re.Pattern | None 
         if ((only and not only.search(category))
                 or (exclude and exclude.search(category))
                 or (skip and skip.search(biz["name"]))
-                or (postcode and biz["postcode"] and not postcode.search(biz["postcode"]))
                 or _truthy(place.get("is_temporarily_closed", ""))):
             continue
         if biz["domain"] in shared:
             continue
+        code, town = biz["postcode"], biz["location"]
+        if not code and (near := nearest_spot(place, grid)):
+            # No postcode, but Maps does say where it is: it goes by its nearest neighbour's postcode and town.
+            code = near[0] or "far from every place found"
+            town = f"near {near[1]}" if near[1] and town.startswith("near ") else town
+        if postcode and code and not postcode.search(code):
+            continue
         rows.append({
-            "name": biz["name"], "category": category, "area": biz["location"],
+            "name": biz["name"], "category": category, "area": town,
             "phone": biz["phone"] or place.get("phone", ""),
             "website": biz["website"], "google_maps": biz["source_url"],
             "places_at_address": (at_address[_address_key(place["address"])]
@@ -362,7 +401,7 @@ def build(out: Path, only: re.Pattern | None = None, exclude: re.Pattern | None 
     for r in rows:
         found = facts.get(phone_key(r["phone"])) or {}
         r.update({k: r.get(k) or found.get(k, "") for k in ("started", "legal_form", "register")},
-                 btw=r["btw"] or found.get("number", ""), owner=found.get("owner", ""))
+                 btw=r["btw"] or found.get("number", ""), owner=r["owner"] or found.get("owner", ""))
 
     if rows:
         check_profile(scoring, set().union(*(lead_facts(r) for r in rows)))
@@ -372,6 +411,8 @@ def build(out: Path, only: re.Pattern | None = None, exclude: re.Pattern | None 
             points, why = score_lead(lead_facts(r), scoring)
             if r.get("_unlinked"):
                 why.insert(0, "own site not linked on Maps")
+            if r["site_unread"] and not r["books_by_hand"] and "site did not load" not in why:
+                why.append(f"site {r['site_unread']}: look at it yourself")
             r.update(score=points, tier=tier(points), why="; ".join(why))
 
     rescore()
@@ -391,9 +432,21 @@ def build(out: Path, only: re.Pattern | None = None, exclude: re.Pattern | None 
     if learn:
         print(call_results(one_per_phone(rows), scoring, *learn))
         return Counter()
+    # What the profile leaves out goes, unless the user already worked on it: that keeps their notes.
+    # A second listing of the same phone goes with it: that is the same business.
+    out_of = [dropped(lead_facts(r), scoring) for r in rows]
+    gone = {phone_key(r["phone"]) for r, why in zip(rows, out_of) if why} - {""}
+    if any(out_of):
+        print("  left out: " + "; ".join(f"{n} ({why})" for why, n in Counter(filter(None, out_of)).items()))
+        rows = [r for r, why in zip(rows, out_of)
+                if r["status"] or r["notes"] or not (why or phone_key(r["phone"]) in gone)]
     # Leads the user already worked on sink to the bottom, best untouched lead first.
     rows.sort(key=lambda r: (bool(r["status"]), -r["score"], r["name"].lower()))
     rows = one_per_phone(rows)
+    unread = [r for r in rows if r["site_unread"] and not r["books_by_hand"] and not r["status"]]
+    if unread:
+        print(f"  {len(unread)} websites could not be judged, look at them yourself: "
+              + ", ".join(f"{r['name']} ({r['website']}, {r['site_unread']})" for r in unread))
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", newline="", encoding="utf-8-sig") as fh:
         w = csv.DictWriter(fh, fieldnames=[

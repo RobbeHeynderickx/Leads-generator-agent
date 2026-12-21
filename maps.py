@@ -14,10 +14,13 @@ import json
 import math
 import os
 import re
+import unicodedata
 from collections import Counter
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse
+
+from web import BOOKING_SITE, BOOKING_TOOLS
 
 JUNK_DOMAIN_PATTERNS = tuple(re.compile(p, re.I) for p in (
     # directories & marketplaces
@@ -106,11 +109,20 @@ def normalize_domain(url_or_domain: str) -> str:
 # Local patch: booking, link-in-bio and listing hosts a small business uses in
 # place of a website. shortcut: a fixed list, add a host when an import shows one.
 _PLATFORM_PAGE = re.compile(
-    r"(^|\.)(salonkee|treatwell|planity|booksy|fresha|setmore|calendly|zenchef|"
-    r"thefork|resengo|linktr|ivof|openingsurengids|goudengids|cylex|infobel|"
-    r"bizzy|wa|doctoranytime|doctena|rosa|qinobi|psycholoog|vind-een-psycholoog|"
-    r"vindeentherapeut|desocialekaart|openingsuren|mytreatwell|salonized|optios|crossuite|"
-    r"progenda|simplybook|companyweb|solvari|trustup)\.", re.I)
+    rf"(^|\.)({BOOKING_TOOLS}|linktr|ivof|openingsurengids|goudengids|cylex|infobel|"
+    r"bizzy|wa|psycholoog|vind-een-psycholoog|vindeentherapeut|desocialekaart|openingsuren|"
+    r"companyweb|solvari|trustup)\.|(^|\.)(ibeauty\.be|vev\.co)$", re.I)
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower())
+
+
+def _town_page(site: str, *towns: str) -> bool:
+    """True for a page on the town's own website ("avelgem.be/companyguide/22" in Avelgem)."""
+    path = urlparse(site if "://" in site else f"http://{site}").path.strip("/")
+    label = _plain(normalize_domain(site).split(".")[0])
+    return bool(path and label) and label in {_plain(t) for t in towns}
 
 
 def is_junk(domain: str, name: str = "") -> bool:
@@ -151,7 +163,7 @@ def _flemish_or_dutch(address: str, lat: float | None = None, lon: float | None 
 
 def _postcode_city(address: str) -> str:
     """ "Veldstraat 1, 9000 Gent, Belgium" -> "Gent"."""
-    m = re.search(r"\b[1-9]\d{3}(?: ?[A-Z]{2})?\s+([^,\d][^,]*)", address)
+    m = re.search(r"\b[1-9]\d{3}(?: ?[A-Z]{2})?\s+(['’‘]?[^\W\d_][^,]*)", address)
     return m.group(1).strip() if m else ""
 
 
@@ -237,9 +249,7 @@ def omkar_rows(path: Path):
                     row["review_keywords"] = ", ".join(_flat(k.get("keyword")) for k in _dicts(raw, "review_keywords"))
                     row["about"] = ", ".join(_flat(o.get("name")) for a in _dicts(raw, "about")
                                              for o in _dicts(a, "options") if o.get("enabled"))
-                    row["booking_links"] = ", ".join(
-                        _flat(link.get("source") or link.get("link"))
-                        for kind in ("reservations", "order_online_links") for link in _dicts(raw, kind))
+                    row["booking_links"] = ", ".join(_booking_links(raw))
                     row["owner_posts"] = str(len(_dicts(raw, "owner_posts")))
                     stars = raw.get("reviews_per_rating")
                     row["low_reviews"] = (str(sum(_whole(_flat(stars.get(n))) or 0 for n in ("1", "2")))
@@ -253,6 +263,20 @@ def omkar_rows(path: Path):
                    for k, v in raw.items() if k is not None}
 
 
+def _booking_links(raw: dict) -> list[str]:
+    """Where the profile sends people to book or order. Many owners fill in their own homepage,
+    which says nothing about booking: that one is left out."""
+    own, links = normalize_domain(_flat(raw.get("website"))), []
+    for kind in ("reservations", "order_online_links"):
+        for link in _dicts(raw, kind):
+            url = _flat(link.get("link") or link.get("source"))
+            at = urlparse(re.sub(r"(?<=[?&])(utm_\w+|gclid|fbclid)=[^&#]*&?", "", url if "://" in url else f"http://{url}"))
+            homepage = normalize_domain(url) == own and not (at.path.strip("/") or at.query or at.fragment)
+            if url and url not in links and (not homepage or re.search(BOOKING_SITE, url, re.I)):
+                links.append(url)
+    return links
+
+
 def _truthy(value: str) -> bool:
     return value.strip().lower() in ("true", "yes", "1")
 
@@ -263,6 +287,14 @@ def _number(value: str) -> float | None:
     except ValueError:
         return None
     return n if math.isfinite(n) and n >= 0 else None
+
+
+def _degrees(value: str) -> float | None:
+    """A coordinate: unlike a review count it can be negative (west of Greenwich, south of the equator)."""
+    try:
+        return float(value)
+    except ValueError:
+        return None
 
 
 def _whole(value: str) -> int | None:
@@ -291,8 +323,9 @@ def _business(row: dict, dutch_speaking: bool = False,
         return None
     site = row.get("website", "")
     domain = normalize_domain(site)
-    # A place whose "website" is its Instagram, booking or directory page has no site of its own.
-    if domain and (is_junk(domain) or _PLATFORM_PAGE.search(domain)):
+    # A place whose "website" is its Instagram, booking, directory or town page has no site of its own.
+    if domain and (is_junk(domain) or _PLATFORM_PAGE.search(domain)
+                   or _town_page(site, row.get("city", ""), _postcode_city(address))):
         domain = ""
     if is_junk(domain, name):
         return None
@@ -309,6 +342,32 @@ def _business(row: dict, dutch_speaking: bool = False,
         "source_url": row.get("link", "") or site,
         "external_id": ids[0], "ids": ids,
     }
+
+
+def spots(places: dict[str, dict]) -> dict[tuple, list[tuple]]:
+    """Every place that shows its address, by map square: (lat, lon, postcode, town)."""
+    grid: dict[tuple, list[tuple]] = {}
+    for p in places.values():
+        lat, lon = _degrees(p.get("latitude", "")), _degrees(p.get("longitude", ""))
+        code = p.get("postal_code") or _postcode(p.get("address", ""))
+        if lat is not None and lon is not None and code:
+            town = _postcode_city(p.get("address", "")) or p.get("city", "")
+            grid.setdefault((round(lat, 1), round(lon, 1)), []).append((lat, lon, code, town))
+    return grid
+
+
+def nearest_spot(place: dict, grid: dict[tuple, list[tuple]]) -> tuple[str, str] | None:
+    """(postcode, town) of the place nearest to one that hides its address. None: it has no
+    coordinates. ("", ""): nothing any search found is within about 7 km of it."""
+    lat, lon = _degrees(place.get("latitude", "")), _degrees(place.get("longitude", ""))
+    if lat is None or lon is None:
+        return None
+    y, x = round(lat, 1), round(lon, 1)
+    near = [s for dy in (-0.1, 0, 0.1) for dx in (-0.1, 0, 0.1)
+            for s in grid.get((round(y + dy, 1), round(x + dx, 1)), [])]
+    wide = math.cos(math.radians(lat))
+    best = min(near, key=lambda s: math.hypot(s[0] - lat, (s[1] - lon) * wide), default=None)
+    return (best[2], best[3]) if best else ("", "")
 
 
 def load(csv_folder: Path, app_folder: Path | None = None, dutch_speaking: bool = False,
@@ -330,6 +389,7 @@ def load(csv_folder: Path, app_folder: Path | None = None, dutch_speaking: bool 
     by_key: dict[str, dict] = {}
     for path in files:
         rows = list(omkar_rows(path))  # one search's results: a few MB at most
+        searched = str(date.fromtimestamp(path.stat().st_mtime))
         # A place that hides its address has no country: it takes the one most places of its search have.
         by_query: dict[str, Counter] = {}
         for row in rows:
@@ -344,7 +404,7 @@ def load(csv_folder: Path, app_folder: Path | None = None, dutch_speaking: bool 
                 # Every search that found the place, so a list can be cut to one area.
                 row["queries"] = " | ".join(filter(None, (places.get(key, {}).get("queries", ""),
                                                            row.get("query", ""))))
-                row["searched"] = str(date.fromtimestamp(path.stat().st_mtime))
+                row["searched"] = searched
                 places[key] = row
             if where and not where.search(row.get("query", "")):
                 continue

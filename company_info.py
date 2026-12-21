@@ -10,6 +10,7 @@
     python -m company_info "0470 11 22 33" --number 0203.201.340 --started 2019-04-01 --legal-form BV
     python -m company_info "0470 11 22 33" --site zorbasan.be
     python -m company_info "0470 11 22 33" --pitch "201 reviews at 4.9, but only a Facebook page"
+    python -m company_info "0470 11 22 33" --books-online yes
     python -m company_info --pitches pitches.json      # {"<phone>": "<pitch line>", ...}
 """
 from __future__ import annotations
@@ -32,6 +33,7 @@ from web import BOOKING_HINTS, Fetcher
 PROJECT_ROOT = Path(__file__).resolve().parent
 STALE_DAYS = 365  # a sitemap whose newest page is older than this reads as a neglected site
 RETRY_DEAD_DAYS = 7  # a site that did not load gets another try after a week
+THIN_PAGE = 40  # fewer visible words than this: the page is drawn by JavaScript, which is not run here
 RECHECK_DAYS = 90  # a site that loaded is read again after three months: sites break and get replaced
 
 logger = logging.getLogger(__name__)
@@ -160,15 +162,15 @@ def _seen(pattern: str, home: str) -> str:
 
 
 async def _site_info(pc: Fetcher, domain: str, today: date, extras: bool = False,
-                     page: Path | None = None) -> dict:
-    site, home = await pc._resolve_site(domain)
+                     page: Path | None = None, url: str = "") -> dict:
+    site, home = await pc._resolve_site(domain, url)
     if page:
         _keep(page, home)  # empty when it could not be read
     if not home:
         if domain.lower().removeprefix("www.") in pc.challenged:
             # a bot check, not a broken site
             return {"btw": "", "gaps": [], "emails": [], "at": str(today), "sitemap_age": None}
-        return {"dead": str(today)}
+        return {"dead": str(today), "url": url}
     info = {"btw": btw_in(_text(home)), "gaps": site_gaps(site, home, today.year),
             "emails": emails_in(home), "at": str(today)}
     if extras:
@@ -242,9 +244,14 @@ def _fresh(entry, today: date, extras: bool = False, page: Path | None = None) -
 
 
 def site_info(domains: set[str], cache: Path | None = None, today: date | None = None,
-              extras: bool = False, signs: dict[str, str] | None = None) -> dict[str, dict]:
-    """Domain -> {"btw": number or "", "gaps": [...], "emails": [...], "signs": {...}}. Sites are
-    cached and read again after RECHECK_DAYS.
+              extras: bool = False, signs: dict[str, str] | None = None,
+              urls: dict[str, str] | None = None) -> dict[str, dict]:
+    """Domain -> {"btw": number or "", "gaps": [...], "emails": [...], "signs": {...}, "books": ...,
+    "unread": ...}. Sites are cached and read again after RECHECK_DAYS.
+
+    urls gives the full address of a domain, for a site that lives under a path.
+    books (with extras): True or False for online booking, None when the homepage can't tell.
+    unread: why the homepage could not be judged, "" when it could or when nobody asked.
 
     extras also reads online booking and sitemap age, which only some trades sell on.
     signs is {name: regex}: what each regex matched on the homepage comes back under "signs", or
@@ -257,11 +264,16 @@ def site_info(domains: set[str], cache: Path | None = None, today: date | None =
     signs = signs or {}
     pages = {d: cache.parent / "pages" / f"{d}.html.gz" for d in domains if d}
     look = bool(signs or extras)
-    todo = sorted(d for d in pages if not _fresh(known.get(d), today, extras, pages[d] if look else None))
+    urls = urls or {}
+    todo = sorted(d for d in pages if not _fresh(known.get(d), today, extras, pages[d] if look else None)
+                  # It did not load, but the address the business gives was not tried then.
+                  or "dead" in known[d] and urlparse(urls.get(d, "")).path.strip("/")
+                  and known[d].get("url") != urls[d])
     if todo:
         print(f"  reading {len(todo)} websites...")
         read = lambda pc, domain, _: _site_info(  # noqa: E731
-            pc, domain, today, extras, pages[domain] if look or pages[domain].exists() else None)
+            pc, domain, today, extras, pages[domain] if look or pages[domain].exists() else None,
+            urls.get(domain, ""))
         known.update(asyncio.run(_gather(dict.fromkeys(todo), read)))
         # Ten sites at once makes some time out; a site is only broken if a calm second try fails too.
         again = [d for d in todo if "dead" in known.get(d, {})]
@@ -282,12 +294,19 @@ def site_info(domains: set[str], cache: Path | None = None, today: date | None =
         # shortcut: only the homepage is looked at, read more pages if signs or booking get missed.
         home = (gzip.decompress(pages[d].read_bytes()).decode("utf-8")
                 if look and d and entry and "dead" not in entry and pages[d].exists() else "")
+        # What a thin page shows counts; what it lacks may only be missing until its JavaScript runs.
+        unread = ("" if not (look and d) else "did not load" if "dead" in entry else "could not be read" if not home
+                  else "needs a browser to show" if len(_text(home).split()) < THIN_PAGE else "")
+        books = None
+        if extras and home:
+            books = any(re.search(p, home, re.I) for p in BOOKING_HINTS) or (None if unread else False)
         if extras and "dead" not in entry:
-            if home and not any(re.search(p, home, re.I) for p in BOOKING_HINTS):
+            if books is False:
                 gaps.append("no online booking")
             if (entry.get("sitemap_age") or 0) >= STALE_DAYS:
                 gaps.append("site looks stale")
         out[d] = {"btw": entry.get("btw", ""), "gaps": gaps, "emails": entry.get("emails", []),
+                  "books": books, "unread": unread,
                   "signs": {name: _seen(p, home) for name, p in signs.items()} if home or not signs else None}
     return out
 
@@ -354,12 +373,12 @@ def hidden_sites(leads: dict[str, tuple[str, str]], cache: Path | None = None) -
 
 def company_columns(leads: list[dict], cache: Path | None = None, known: Path | None = None,
                     extras: bool = False, signs: dict[str, str] | None = None) -> None:
-    """Adds btw, register, started, legal_form, email, pitch, site_gaps and site_signs to each lead.
+    """Adds btw, register, started, legal_form, owner, email, pitch and what its site shows to each lead.
 
     A lead needs "domain" (its own site, "" if none); "phone" lets a hand-recorded company match.
     """
     on_site = site_info({lead["domain"] for lead in leads if lead["domain"]}, cache, extras=extras,
-                        signs=signs)
+                        signs=signs, urls={lead["domain"]: lead.get("website", "") for lead in leads})
     by_hand = _load(known or data_file("company-known.json"))
     for lead in leads:
         site = on_site.get(lead["domain"], {})
@@ -373,6 +392,10 @@ def company_columns(leads: list[dict], cache: Path | None = None, known: Path | 
             "register": f"https://consult.cbso.nbb.be/consult-enterprise/{number}" if number else "",
             "started": hand.get("started", ""),
             "legal_form": hand.get("legal_form", ""),
+            "owner": hand.get("owner", ""),
+            "books_by_hand": hand.get("books_online", ""),
+            "site_books": site.get("books"),
+            "site_unread": site.get("unread", ""),
             "email": ", ".join(site.get("emails", [])),
             "pitch": hand.get("pitch", ""),
             "site_gaps": site.get("gaps", []),
@@ -394,6 +417,9 @@ def main() -> None:
     p.add_argument("--number", default="", help="its Belgian enterprise (BTW) number")
     p.add_argument("--started", default="", help="start date, e.g. 2019-04-01")
     p.add_argument("--legal-form", default="", help="e.g. BV, eenmanszaak")
+    p.add_argument("--owner", default="", help="the owner's name")
+    p.add_argument("--books-online", default="", choices=("yes", "no"),
+                   help="whether customers can book online, when you looked yourself")
     p.add_argument("--site", default="", help="its own website, when Maps links none")
     p.add_argument("--pitch", default="", help="the opening line for the call")
     p.add_argument("--pitches", type=Path, help='a JSON file {"<phone>": "<pitch line>", ...}')
@@ -412,10 +438,12 @@ def main() -> None:
         p.error("give the lead's phone number (at least 7 digits)")
     if number and not valid_number(number.zfill(10)):
         p.error("that enterprise number fails its check digits")
-    if not (number or args.site or args.pitch or args.started or args.legal_form):
-        p.error("nothing to record: give --number, --site, --pitch, --started or --legal-form")
+    if not (number or args.site or args.pitch or args.started or args.legal_form or args.owner or args.books_online):
+        p.error("nothing to record: give --number, --site, --pitch, --started, --legal-form, --owner"
+                " or --books-online")
     _record(key, btw=number.zfill(10) if number else "", started=args.started,
-            legal_form=args.legal_form, pitch=args.pitch.strip())
+            legal_form=args.legal_form, pitch=args.pitch.strip(), owner=args.owner.strip(),
+            books_online=args.books_online)
     if args.site:
         data = _load(data_file("hidden-sites.json"))
         data[key] = urlparse(args.site if "://" in args.site else f"https://{args.site}").netloc.removeprefix("www.")

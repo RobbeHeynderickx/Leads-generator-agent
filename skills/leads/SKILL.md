@@ -45,7 +45,7 @@ Rules for the description:
 - For a saved profile, show its stored description and scoring the same way.
 - End with one question: is this the customer, or what should change?
 
-**3. Adjust until the user agrees, then save it.** Apply each correction to the description and the scoring, and show both again. Once the user agrees:
+**3. Adjust until the user agrees, then save it.** Apply each correction to the description and the scoring, and show both again. When the user says to skip or leave out a kind of business, use a `drop` rule (see "Profiles") and say those leads will not be in the list. Once the user agrees:
 - write the profile to `<data>/profiles/<product-in-a-few-words>.json` (format in "Profiles" below);
 - an adjusted saved profile is written over; the built-in Websites profile is copied to `<data>/profiles/websites.json` first and adjusted there, never in `<tool>`.
 
@@ -74,8 +74,10 @@ The app ([omkar.cloud Google Maps Extractor](https://www.omkar.cloud/google-maps
 - On Windows:
 
 ```powershell
-$env:GMAPS_CONCURRENCY = '3'; $env:PLACE_PARALLEL = '1'; Start-Process -FilePath "$env:LOCALAPPDATA\Programs\googlemapsextractor\Google Maps Extractor.exe"
+$env:GMAPS_CONCURRENCY = '3'; $env:PLACE_PARALLEL = '1'; Start-Process -FilePath 'C:\Users\<user>\AppData\Local\Programs\googlemapsextractor\Google Maps Extractor.exe'
 ```
+
+  Write the path out in full, with the user's own folder name: `run_in_terminal` refuses a command that reads `$env:LOCALAPPDATA`.
 
 - Those two settings make it run 3 searches at once, about 3 times faster (measured). It needs about 3 GB of free memory.
 - **On macOS or Linux**, or if the app isn't at that path, ask the user to open it.
@@ -94,7 +96,7 @@ $env:GMAPS_CONCURRENCY = '3'; $env:PLACE_PARALLEL = '1'; Start-Process -FilePath
 4. Set `category_contains_keywords` to the Google categories you want, in that language, comma separated, and `category_match` to `"any"`.
    - Each keyword must be a whole word of the category, e.g. `elektricien, elektriciteitsbedrijf, installatiebedrijf, elektrotechnisch`.
    - Places in other categories are then skipped without being visited. Measured: an electrician search dropped from 551 to 97 results and lost none of the real electricians.
-   - Take the category words from the `main_category` values of earlier results when you have them. If unsure of the words for a profession, leave the keywords empty for the first city and read the categories that come back.
+   - Take the category words from earlier results when you have them: `--saved` with `--where "."` prints every category found so far, in any city. If unsure of the words for a profession, leave the keywords empty for the first city and read the categories that come back.
 5. Keep `search_method: "city"`, `include_places_outside_city: true`, `exclude_permanently_closed: true`, `extraction_method: "detailed"` and `website_filter: "any"`.
 6. `POST /tasks/create-task-async` with the template's body: `{"scraper_name": "google_maps_scraper", "data": {...}}`. The `/api/...` paths return 404.
 
@@ -107,7 +109,7 @@ $env:GMAPS_CONCURRENCY = '3'; $env:PLACE_PARALLEL = '1'; Start-Process -FilePath
 
 **Wait for them:**
 
-- The answer is a parent task plus one child per business type per city, using the next ids. A child's `parent_task_id` comes back empty, so track the children by id.
+- The answer is a parent task plus one child per business type per city, using the next ids. A child's `parent_task_id` comes back empty or not at all, so track the children by id.
 - Start one background loop that polls `GET /ui/tasks?per_page=100&page=1` every 60 seconds and exits when every child is `completed`, `failed` or `aborted`. Never a foreground sleep loop.
 - That watcher dies if the session restarts. When you come back to a run, check the task statuses first and start a new watcher. The searches themselves keep running in the app.
 - To pause, cancel the children that are still `pending` and let the running ones finish. Cancelled searches have to be created again later and count twice, so only pause when the user asks.
@@ -118,8 +120,8 @@ $env:GMAPS_CONCURRENCY = '3'; $env:PLACE_PARALLEL = '1'; Start-Process -FilePath
 There is no separate import step. The build reads the app's saved results directly (and any CSV exports in `<data>/imports/`).
 - **Where the results are:** it finds the app's `task_results/tasks` folder by itself on Windows and in the usual macOS and Linux app-data folders. If the build says it found no searches, ask the user where the app keeps its data. Then pass `--maps-results <that folder>/task_results/tasks`, or set `MAPS_RESULTS_DIR`.
 - **Which places it keeps:** every open place the searches found, in any country, unless `--country` or `--dutch-speaking` narrows it.
-- **Hidden addresses:** a business that hides its address on Maps (most tradespeople working from home) shows up with a town like `near Gent`, and takes the country of the other places its search found.
-- **No real website:** a place whose only "website" is a social, booking or directory page (Instagram, Calendly, Treatwell and so on) counts as having no website.
+- **Hidden addresses:** a business that hides its address on Maps (most tradespeople working from home) shows up with a town like `near Gent`: the town of its nearest neighbour when Maps says where it is, else the city of its search. It takes the country of the other places its search found.
+- **No real website:** a place whose only "website" is a social, booking or directory page (Instagram, Calendly, Treatwell, the town's business guide and so on) counts as having no website.
 - **Shared websites:** places that share a website domain become one lead.
 
 1. Look at the categories: run `--saved` again (see step 2). A place without a category shows its search term there, so add that term to `--only` if you want those too.
@@ -133,7 +135,8 @@ There is no separate import step. The build reads the app's saved results direct
 - `--profile`: the profile agreed in step 1. Without it the build scores for websites.
   - The first build with a profile that has `site_signs` reads this list's sites: about a minute per 200. Their homepages are kept, so changing a regex or a rule after that takes seconds.
 
-- `--only`: in the language of the Maps categories.
+- `--only`: in the language of the Maps categories. **It looks at the main category only**: a beauty salon that also does nails is a `Schoonheidssalon`, not a `Nagelstudio`.
+  - To keep those too, add the wider category to `--only` and drop the rest in the profile: `{"when": "not categories ~ nagelstudio", "drop": true, "why": "does no nails"}`. Ask the user first when their description doesn't cover them.
   - Example from a Ghent medical run: `huisarts|^arts$|kinesi|fysio|psycholoog|psychotherap|psychiater|logoped|osteopa|podo|tandarts|orthodont|diëtist|dietist|oogarts|dermatolo|kinderarts|cardiolo|...`.
   - Anchor short words: `^schilder$` keeps painters and drops `Schilderij`.
 - `--exclude`: shops, suppliers and wholesalers, in the categories' language. Drop it only when the profile's customer is a shop.
@@ -143,10 +146,10 @@ There is no separate import step. The build reads the app's saved results direct
 - `--where`: the cities of this request as they appear in the search names, e.g. `"gent|brugge"`. Without it the list holds every matching business ever imported, from any earlier run. It looks at where was searched, not at the lead's town: a Brugge search also brings back some places in Gent.
 - `--dial-from`: the caller's country. Numbers there are written as dialled at home (`0476 …`); numbers abroad keep their `+code`.
 - `--country`: only when a search near a border picks up places across it, e.g. `--country BE` (Maps country codes, comma separated).
-- `--postcode`: keeps only these postcodes. Use it when the user named a city or province, e.g. `"^8"` for Brugge and West Flanders, `"^2"` for the province of Antwerp. Leads that hide their address have no postcode and stay in.
+- `--postcode`: keeps only these postcodes. Use it when the user named a city or province, e.g. `"^8"` for Brugge and West Flanders, `"^2"` for the province of Antwerp. A lead that hides its address goes by the postcode of its nearest neighbour, and is dropped when nothing any search found is within about 7 km. It only stays in unchecked when Maps gives no location at all.
 - `--skip`: drops businesses by name: chains the user doesn't want, their existing customers, or one bad lead found in the hand check. `--only` and `--exclude` see the category, not the name.
 - `--dutch-speaking`: only when the request asks for Dutch-speaking businesses or for Flanders. It drops Brussels and Wallonia.
-- `--booking`: only when a rule in the profile uses the gaps `no online booking` or `site looks stale` (online booking is the selling point: medical, beauty, barbers). It reads one extra page per site.
+- `--booking`: only when a rule in the profile uses the gaps `no online booking` or `site looks stale`. It reads one extra page per site. A profile with a `books_online` rule turns it on by itself.
 - `--speed N`: how many of the best leads with a website get Google's PageSpeed mobile check (default 30). It only runs when `PAGESPEED_API_KEY` is set (see below). Pass `--speed 0` when no rule uses the gap `slow on phones`.
 - `--history`: this product's delivery folder. See "Status and Notes" below. A "not interested" for one product says nothing about another, which is why each product has its own folder.
 
@@ -175,19 +178,22 @@ What the build does on its own:
    - No hospitals, chains or off-target categories. If there are, tighten `--only` or `--exclude` and rebuild.
    - Check against the CSV, not only the Excel file: its last columns hold the rating, reviews, bad reviews, the Maps description, the review texts, and under `signs_found` what each site sign matched. Look for sites that matched by accident, businesses that stopped, and reviews that say the opposite of what a rule took from them.
    - Drop a single bad lead with `--skip`.
+   - **Open the websites of the top 10** when a rule scores something as missing (no online booking, no webshop). The build only reads the homepage, without running its JavaScript, so nothing in the CSV shows what it overlooked. Look at the page as a visitor sees it, with a browser tool if you have one.
+   - **Also look at the sites the build says it could not judge** ("look at it yourself" under Why it scored), at least those of leads that otherwise fit. They got no points for what their site lacks, so a good one can sit far down.
+   - Record what you saw about booking: `… company_info.py --data "<data>" "<phone>" --books-online yes` (or `no`). The next build uses it.
    - **The top rows must look like the ideal customer.** If they don't, or nobody reaches 70, or more than a third of the list is 90 and up, the rules don't tell leads apart: change the profile, rebuild, and tell the user what you changed. Correcting points or a regex needs no new yes; scoring on something that isn't in the description they agreed to does.
    - Never edit the CSV by hand.
 2. **Web lookups, only where they pay off.** The build already tried hidden websites and, in France and the UK, the register. In Lyon, 15 web searches for leads without a website found nothing the build hadn't.
-   - **In Belgium**, for the top 10 leads without a website or a company number, search `"<name>" <town> ondernemingsnummer`. If a result that names this business in this town gives its enterprise number, record it, with the start date and legal form when shown: `<python> -X utf8 "<tool>/company_info.py" --data "<data>" "<phone>" --number <number> --started <yyyy-mm-dd> --legal-form <form>`. A wrong number is refused by its check digits.
+   - **In Belgium**, for the top 10 leads without a website or a company number, search `"<name>" <town> ondernemingsnummer`. If a result that names this business in this town gives its enterprise number, record it, with the start date, legal form and owner when shown (`--owner "<name>"`): `<python> -X utf8 "<tool>/company_info.py" --data "<data>" "<phone>" --number <number> --started <yyyy-mm-dd> --legal-form <form>`. A wrong number is refused by its check digits. Most one-person businesses are registered under their owner's name and won't be found (1 of 10 in Kortrijk): stop after three misses in a row.
    - **Elsewhere**, search `"<name>" <town>` for the top 5 tier-1 leads without a website or register facts. Stop if none of them turns up anything.
    - If a result shows the business's **own website**, record it: `… company_info.py --data "<data>" "<phone>" --site <domain>`.
    - Never guess: a result for a similar name in another town is not a match.
 3. **Write an opening line for each of the top 25 leads**, in the language the user calls in.
-   - One sentence the caller can say first, about the product in the profile and built only from the lead's row: its reviews and rating, what it has or lacks online, how long it has existed, its owner's name.
+   - One sentence the caller can say first, about the product in the profile and built only from the lead's row or its website as you saw it: its reviews and rating, what it has or lacks online, how long it has existed, its owner's name.
    - Selling websites: "Your 201 reviews at 4.9 are great, but customers searching online only find a Google Sites page."
    - Selling booking software: "With 340 reviews you must get a lot of calls for appointments, and I couldn't find a way to book on your site."
    - The rating, `review_keywords` and `review_text` are in the CSV's last columns, which the Excel file leaves out. Read the review before you use its words: "factuur" may come from a complaint about one.
-   - Never invent a fact that isn't in the row. A "Can't check" trait may only be asked about, never stated.
+   - Never invent a fact that isn't in the row or on its website. A "Can't check" trait may only be asked about, never stated.
    - Write them to a JSON file `{"<phone as in the list>": "<line>", …}` in `<data>`, then record them all: `… company_info.py --data "<data>" --pitches "<that file>"`.
 4. **Rebuild** with the same command (fast now) so the lookups and opening lines land in the list.
 5. **Copy the `.xlsx` to this product's delivery folder**, without asking (create the folder if it's gone). If it fails because the file is open in Excel, ask the user to close it. Tell the user where it is.
@@ -243,13 +249,14 @@ A profile is one JSON file: what is sold, who the ideal customer is, and how man
   "customer": "the description the user agreed to, as shown to them",
   "search": "the kinds of business to search for, and which to leave out",
   "cant_check": "traits that matter but the list can't check",
-  "site_signs": {"booking tool": "calendly|salonized|treatwell|fresha\\.com", "hiring": "href=\"[^\"]*(vacature|/jobs|werken-bij)"},
+  "site_signs": {"price list": "href=\"[^\"]*(prijs|tarie)", "hiring": "href=\"[^\"]*(vacature|/jobs|werken-bij)"},
   "caps": {"site": 20},
   "rules": [
+    {"when": "books_online = yes", "drop": true, "why": "already books online"},
+    {"when": "books_online = no", "points": 20, "why": "no online booking"},
     {"when": "category ~ kapper|barbier|schoonheid", "points": 20, "why": "{category}"},
     {"when": "reviews >= 100", "points": 30, "band": "reviews", "why": "{reviews} reviews"},
     {"when": "reviews >= 40", "points": 20, "band": "reviews", "why": "{reviews} reviews"},
-    {"when": "site = own and not site_signs ~ booking tool", "points": 20, "why": "no booking tool on its site"},
     {"when": "review_text ~ lang wachten|onbereikbaar|neemt niet op", "points": 10, "why": "reviews complain about waiting or no answer"},
     {"when": "claimed", "points": 10, "why": "owner manages the Maps profile"},
     {"when": "phone = mobile", "points": 10, "why": "mobile number"},
@@ -265,6 +272,7 @@ A profile is one JSON file: what is sold, who the ideal customer is, and how man
 - `why` (optional): the words for the "Why it scored" column. `{fact}` fills in the lead's value. `""` hides the rule there. Left out, the condition itself is shown.
 - `band` (optional): of the rules with the same band only the first that holds counts. Start with the highest threshold (`>= 100` before `>= 40`), also when the middle one is worth the most.
 - `group` (optional): the rules with the same group together add at most `caps[group]`.
+- `drop` instead of `points`: `true` leaves every lead it holds for out of the list. Use it for what the user wants skipped. The build prints how many it left out and why. A lead with a Status or Notes stays, so no notes get lost.
 - `max` instead of `points`: when the rule holds, the whole score stays at or under it. Give it a `why` to show the reason.
 
 **`site_signs`** (optional) names things to look for on each lead's own homepage, as `{"name": "regex"}`.
@@ -273,7 +281,7 @@ A profile is one JSON file: what is sold, who the ideal customer is, and how man
 - After the first build, read what was matched in the CSV's `signs_found` column and tighten the regex.
 - Only the homepage is read. A sign on another page is missed.
 - A rule that names a sign the profile doesn't define stops the build.
-- A site that could not be read has unknown signs: neither `site_signs ~ x` nor `not site_signs ~ x` holds for it.
+- A site that could not be read, or that only shows after its JavaScript runs, has unknown signs: what is missing there proves nothing, so `not site_signs ~ x` doesn't hold for it. The build lists these sites.
 - A lead without a site of its own has no signs. When the absence is the point, write `site = own and not site_signs ~ <name>`.
 
 **The facts a rule can use:**
@@ -288,6 +296,8 @@ A profile is one JSON file: what is sold, who the ideal customer is, and how man
 | `site` | `own` (a website of its own), `social` (only a social, booking or directory page) or `none` |
 | `gaps` | What is wrong with its own site: `site under construction`, `site did not load`, `not mobile-friendly`, `no https`, `copyright <year>`, `slow on phones`; with `--booking` also `no online booking` and `site looks stale` |
 | `site_page` | Its host when `site` is `social`: `instagram.com`, or a booking platform like `salonkee.be` |
+| `books_online` | `yes` when its Maps profile or homepage leads to a booking system or booking page, `no` when neither does, unknown when its site could not be judged. **Use this for online booking**, not a `site_signs` list of your own: it knows the usual booking systems |
+| `site_unread` | Why its homepage could not be judged; empty when it could |
 | `area` | Its town; starts with `near ` when it hides its address, as people working from home do |
 | `postal_code` | Its postcode, when it shows its address |
 | `site_signs` | The names from the profile's `site_signs` that its homepage matches |
@@ -296,8 +306,8 @@ A profile is one JSON file: what is sold, who the ideal customer is, and how man
 | `review_text` | The text of the reviews Maps features for it (a handful, not all) |
 | `owner_replies` | How many of those featured reviews the owner answered |
 | `low_reviews` | How many 1- and 2-star reviews it has |
-| `about` | What its Maps profile says it offers, in the search's language (`Afspraak vereist`, `Rolstoeltoegankelijke ingang`) |
-| `booking_links` | The sites its Maps profile links to for reservations or online orders |
+| `about` | What its Maps profile says it offers, in the search's language (`Rolstoeltoegankelijke ingang`). Says little about working by appointment: 0 of 115 salons had it, while their `description` or homepage did say "op afspraak" |
+| `booking_links` | The addresses its Maps profile links to for reservations or online orders, without its own homepage. Can be a contact page or WhatsApp: for online booking use `books_online` |
 | `owner_posts` | How many updates the owner posted on the Maps profile |
 | `is_spending_on_ads` | It pays for Google ads |
 | `description`, `price_range`, `workday_timing`, `closed_on`, `image_count` | As on its Maps profile; often empty |

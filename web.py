@@ -25,14 +25,25 @@ USER_AGENTS = [
 
 TIMEOUT = httpx.Timeout(connect=8.0, read=12.0, write=8.0, pool=8.0)
 
-BOOKING_HINTS = (r"calendly\.com", r"acuityscheduling", r"schedulicity",
+# Booking systems: a page on one, or a link to one, means the business takes bookings online.
+# shortcut: a fixed list, add a system when a lead turns out to use it.
+BOOKING_TOOLS = (r"salonkee|treatwell|mytreatwell|planity|booksy|fresha|setmore|calendly|zenchef|thefork|"
+                 r"resengo|doctoranytime|doctena|doctolib|rosa|qinobi|salonized|optios|crossuite|progenda|"
+                 r"simplybook|groomerplanet|posworld|phorest|timify|reservio|supersaas|acuityscheduling|"
+                 r"onlineafspraken")
+BOOKING_SITE = (rf"(^|[/.])(({BOOKING_TOOLS})\.(com|net|be|nl|fr|eu|co|io|app|care|me|uk|it|de)"
+                r"|ibeauty\.be|vev\.co)\b")
+
+BOOKING_HINTS = (BOOKING_SITE, r"calendly\.com", r"acuityscheduling", r"schedulicity",
                  r"squareup\.com/appointments", r"setmore", r"book(ing)?[-_]?now",
+                 r">[^<>\"{}]{0,80}\bbook (now|online)",  # as shown text: every Wix page names a "Book Online" part
                  r"schedule[-_]?(an?[-_])?(appointment|estimate|consultation)",
                  r"housecallpro", r"getjobber\.com", r"servicetitan",
                  # used in Belgium, the Netherlands and France
                  r"salonkee|treatwell|planity|booksy|fresha\.com|salonized|optios\.net|crossuite",
                  r"progenda|doctoranytime|doctena|doctolib|qinobi|rosa\.be|simplybook|appointlet",
-                 r"online[ -](een )?(afspra|agenda|boek|reserver)|boek nu|/book-online|\.as\.me\b",
+                 r"online[ -](een )?(afspra|agenda|(in)?boek|reserver)|boek nu|(boek|reserveer) online|/book-online|\.as\.me\b",
+                 r"href=[\"'][^\"']*/(booking|boek-|boekuw|reserveer|reserveren)",
                  r"(afspraak|afspraken)( maken)? online|rendez-vous en ligne")
 
 
@@ -133,8 +144,11 @@ class Fetcher:
             return ""
         return resp.text
 
-    async def _resolve_site(self, domain: str) -> tuple[str, str]:
+    async def _resolve_site(self, domain: str, url: str = "") -> tuple[str, str]:
         """Return (working base url, homepage html), or ("", "") if none work.
+
+        url is the address the business itself gives. It is tried last: a free site can live
+        under a path ("jan.wixsite.com/salon") on a host that has no page of its own.
 
         Tries https/http and bare/www variants — a plain https guess marks
         plenty of live, real small-business sites "unreachable" simply
@@ -148,5 +162,9 @@ class Fetcher:
             if html:
                 return base, html
             if domain.lower().removeprefix("www.") in self.challenged:
-                break       # every variant lands on the same challenge
+                return "", ""  # every variant lands on the same challenge
+        if urlparse(url).path.strip("/"):
+            url = re.split(r"[?#]", url)[0]
+            if html := await self._get(url):
+                return url, html
         return "", ""

@@ -113,7 +113,11 @@ def test_maps_extras():
              "review_keywords": [{"keyword": "wachttijd", "count": 4}, {"keyword": "prijs", "count": 2}],
              "about": [{"name": "Planning", "options": [{"name": "Afspraak vereist", "enabled": True},
                                                         {"name": "Walk-ins", "enabled": False}]}],
+             "website": "http://kapperjan.be/",
              "order_online_links": [{"link": "https://salonized.com/jan", "source": "salonized.com"}],
+             # Its own homepage says nothing about booking, a page of it does.
+             "reservations": [{"link": "https://www.kapperjan.be/?utm_source=google", "source": "kapperjan.be"},
+                              {"link": "https://kapperjan.be/#afspraak", "source": "kapperjan.be"}],
              "owner_posts": [{"post_text": "x"}], "reviews_per_rating": {"1": 2, "2": 1, "5": 40}}
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "1.ndjson").write_text(json.dumps(place), encoding="utf-8")
@@ -121,7 +125,7 @@ def test_maps_extras():
     assert row["review_text"].endswith("niet opgenomen | Top") and row["latest_review"] == "2026-11-01"
     assert (row["owner_replies"], row["owner_posts"], row["low_reviews"]) == ("1", "1", "3")
     assert row["review_keywords"] == "wachttijd, prijs" and row["about"] == "Afspraak vereist"
-    assert row["booking_links"] == "salonized.com"
+    assert row["booking_links"] == "https://kapperjan.be/#afspraak, https://salonized.com/jan"
     rules = {"rules": [{"when": "review_text ~ wacht", "points": 20},
                        {"when": "review_keywords ~ wachttijd and owner_replies >= 1", "points": 10},
                        {"when": "about ~ afspraak", "points": 5},
@@ -138,7 +142,8 @@ def test_maps_extras():
 
 def test_site_signs():
     """A profile names things to look for on a lead's homepage, which is kept to look again."""
-    from company_info import _fresh, _keep, company_columns, site_info
+    import company_info
+    from company_info import _fresh, _gather, _keep, company_columns, site_info
     today, signs = date(2026, 12, 20), {"webshop": "shopify|woocommerce", "hiring": r'href="[^"]*vacature'}
     entry = {"at": "2026-12-01", "emails": [], "gaps": [], "btw": "", "sitemap_age": None}
     with tempfile.TemporaryDirectory() as tmp:
@@ -151,14 +156,36 @@ def test_site_signs():
                          encoding="utf-8")
         seen = site_info({"jan.be", "bot.be", "dead.be"}, cache, today, extras=True, signs=signs)
         assert "cdn.shopify.com" in seen["jan.be"]["signs"]["webshop"] and not seen["jan.be"]["signs"]["hiring"]
-        assert seen["jan.be"]["gaps"] == ["no online booking"]
         # Unread: signs and booking are unknown, not missing.
         assert seen["bot.be"]["signs"] is None and seen["dead.be"]["signs"] is None
         assert seen["bot.be"]["gaps"] == []
+        # A dead site is tried again at once when the business gives an address that was not tried yet.
+        read = []
+        async def gather(jobs, worker, workers=10):
+            read.extend(jobs)
+            return {}
+        real, company_info._gather = _gather, gather
+        try:
+            site_info({"dead.be"}, cache, today, urls={"dead.be": "https://dead.be/"})
+            assert not read
+            site_info({"dead.be"}, cache, today, urls={"dead.be": "https://dead.be/salon"})
+        finally:
+            company_info._gather = real
+        assert set(read) == {"dead.be"}
         # Another regex reads no site again.
         assert site_info({"jan.be"}, cache, today, signs={"x": "vacature"})["jan.be"]["signs"]["x"]
         _keep(page("jan.be"), '<a href="https://jan.salonized.com">Afspraak</a>')
         assert site_info({"jan.be"}, cache, today, extras=True)["jan.be"]["gaps"] == []
+        # A page its JavaScript still has to fill proves nothing by what it lacks, only by what it shows.
+        cache.write_text(json.dumps({"js.be": entry, "wix.be": entry, "vol.be": entry}), encoding="utf-8")
+        _keep(page("js.be"), '<title>Trimsalon</title><div id="root"></div>')
+        _keep(page("wix.be"), '<div></div><script src="https://jan.groomerplanet.com/x.js"></script>')
+        _keep(page("vol.be"), "<p>" + "Een gewone pagina over honden. " * 10 + "</p>")
+        seen = site_info({"js.be", "wix.be", "vol.be"}, cache, today, extras=True, signs=signs)
+        assert (seen["js.be"]["books"], seen["js.be"]["gaps"]) == (None, []) and "browser" in seen["js.be"]["unread"]
+        assert seen["wix.be"]["books"] is True
+        assert (seen["vol.be"]["books"], seen["vol.be"]["gaps"], seen["vol.be"]["unread"]) == (
+            False, ["no online booking"], "")
         fresh = {**entry, "at": str(date.today())}
         cache.write_text(json.dumps({"jan.be": fresh, "bot.be": fresh}), encoding="utf-8")
         leads = [{"domain": d} for d in ("jan.be", "bot.be", "")]
@@ -177,6 +204,9 @@ def test_site_signs():
     no_shop = {"site_signs": signs, "rules": [{"when": "site = own and not site_signs ~ webshop", "points": 30}]}
     for found, points in ((None, 0), ([], 30), (["webshop"], 0)):
         assert score_lead(lead_facts({"_no_website": False, "site_signs": found}), no_shop)[0] == points
+    # Not finding a sign on a page that could not be judged gives no points either.
+    thin = lead_facts({"_no_website": False, "site_signs": [], "site_unread": "needs a browser to show"})
+    assert score_lead(thin, no_shop)[0] == 0
     check_profile(no_shop, set(lead_facts({})))
     # A sign the profile doesn't define would silently score every lead, or none.
     for broken in ("not site_signs ~ webshopp", "site_signs = webshop", "gaps = no https"):
@@ -187,6 +217,90 @@ def test_site_signs():
         raise AssertionError(f"{broken!r} was accepted")
     facts = lead_facts({"_no_website": False, "site_signs": ["webshop"]})
     assert score_lead(facts, {"rules": [{"when": "site_signs ~ ^webshop$", "points": 30}]}) == (30, ["webshop"])
+
+
+def test_books_online():
+    """Whether a lead takes bookings online: yes, no, or not known."""
+    from lead_list import dropped
+    def books(site=None, links="", website="", **row):
+        own = {} if website else {"_no_website": True}
+        return lead_facts({"site_books": site, "_place": {"website": website, "booking_links": links},
+                           **own, **row})["books_online"]
+    assert books() == "no" and books(website="https://jan.be") is None
+    assert books(True, website="https://jan.be") == "yes" and books(False, website="https://jan.be") == "no"
+    assert books(website="https://jan.salonized.com/", _no_website=True) == "yes"
+    assert books(website="https://www.facebook.com/jan", _no_website=True) == "no"
+    assert books(links="https://groomerplanet.com/app/book/?salon=1") == "yes"
+    assert books(False, "https://jan.be/booking/", "https://jan.be") == "yes"
+    assert books(links="https://api.whatsapp.com/send?phone=32, https://www.facebook.com/jan?x=facebook") == "no"
+    assert books(website="https://jan.be", books_by_hand="no") == "no"  # looked at by hand
+    profile = {"rules": [{"when": "books_online = yes", "drop": True, "why": "books online"},
+                         {"when": "books_online = no", "points": 50}, {"when": "site = none", "points": 20}]}
+    for known, points, out in (("yes", 0, "books online"), ("no", 50, ""), (None, 0, "")):
+        facts = {"books_online": known, "site": "own"}
+        assert (score_lead(facts, profile)[0], dropped(facts, profile)) == (points, out)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "p.json"
+        path.write_text(json.dumps(profile), encoding="utf-8")
+        check_profile(load_profile(path), set(lead_facts({})))
+        path.write_text('{"rules": [{"when": "claimed", "drop": "yes"}]}', encoding="utf-8")
+        try:
+            load_profile(path)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("a rule without points was accepted")
+
+
+def test_booking_hints():
+    import re
+    from web import BOOKING_HINTS
+    def hint(html):
+        return any(re.search(p, html, re.I) for p in BOOKING_HINTS)
+    for html in ('<a href="https://groomerplanet.com/app/site/9">Afspraak</a>', '<a href="https://jan.posworld.be">x</a>',
+                 "BOEK NU ONLINE", "Boek online", "ONLINE INBOEKEN", '<a href="https://jan.be/booking/">x</a>',
+                 '<a href="https://app.ibeauty.be/index.php">x</a>', "<p>Bel of book online</p>"):
+        assert hint(html), html
+    for html in ("Bel voor een afspraak", '<a href="https://www.facebook.com/jan">x</a>', '<img src="/img/rosa.jpg">',
+                 '<a href="/boekhouding">x</a>', '<a href="/boeken">Onze boeken</a>', "Enkel op afspraak",
+                 '<script>{"appPage":{"id":"bookings_list","name":"Book Online"}}</script>'):
+        assert not hint(html), html
+
+
+def test_site_under_a_path():
+    """A free site lives under a path on a host that has no page of its own."""
+    import asyncio
+    from web import Fetcher
+    pages = {"https://jan.wixsite.com/salon": "<p>Salon</p>", "https://piet.be": "<p>Piet</p>",
+             "https://piet.be/contact": "<p>Contact</p>"}
+    asked = []
+    class Fake(Fetcher):
+        async def _get(self, url):
+            asked.append(url)
+            return pages.get(url, "")
+    def home(domain, url):
+        return asyncio.run(Fake()._resolve_site(domain, url))
+    assert home("jan.wixsite.com", "https://jan.wixsite.com/salon?utm_source=google") == (
+        "https://jan.wixsite.com/salon", "<p>Salon</p>")
+    assert home("piet.be", "https://piet.be/contact") == ("https://piet.be", "<p>Piet</p>")  # its homepage comes first
+    assert home("weg.be", "https://weg.be/") == ("", "") and asked[-1] == "http://www.weg.be"
+
+
+def test_towns():
+    from maps import _postcode_city, _town_page, nearest_spot, spots
+    assert _postcode_city("Dorpsstraat 1 8560 - Moorsele BE, 8560") == ""  # the app's own town is used then
+    assert _postcode_city("Plein 1, 2511 AB 's-Gravenhage, Netherlands") == "'s-Gravenhage"
+    assert _postcode_city("Veldstraat 1, 9000 Gent, Belgium") == "Gent"
+    assert _town_page("https://www.avelgem.be/companyguide/22", "Avelgem")
+    assert _town_page("https://www.sint-niklaas.be/gids/x", "Sint-Niklaas")
+    assert not _town_page("https://www.avelgem.be/", "Avelgem") and not _town_page("https://jan.be/x", "Avelgem", "")
+    grid = spots({"a": {"latitude": "50.83", "longitude": "3.26", "address": "Markt 1, 8500 Kortrijk, Belgium"},
+                  "b": {"latitude": "51.03", "longitude": "4.10", "address": "Markt 1, 9200 Dendermonde, Belgium"},
+                  "c": {"latitude": "40.42", "longitude": "-3.70", "address": "Calle 1, 28013 Madrid"}})
+    assert nearest_spot({"latitude": "51.04", "longitude": "4.12"}, grid) == ("9200", "Dendermonde")
+    assert nearest_spot({"latitude": "40.43", "longitude": "-3.71"}, grid)[0] == "28013"
+    assert nearest_spot({"latitude": "52.4", "longitude": "4.9"}, grid) == ("", "")
+    assert nearest_spot({}, grid) is None
 
 
 def test_call_results():
@@ -224,6 +338,7 @@ def test_filters():
     """A build keeps the branch in the asked city, and drops names and postcodes asked to leave out."""
     import csv as csvmod
     import re
+    import company_info
     from company_info import use_data
     from lead_list import build, saved_searches
     def place(i, name, city, postcode, site=""):
@@ -235,6 +350,15 @@ def test_filters():
             place(2, "Verf Brugge", "Brugge", "8000", "https://verf.be/brugge"),
             place(3, "Keten Brugge", "Brugge", "8000"), place(4, "Jan", "Brugge", "9000"),
             {**place(5, "Piet", "Brugge", "8000"), "phone": "+31 6 11223344", "phone_international": "+31 6 11223344"}]
+    # Two that hide their address: one in Brugge, one far away that the Brugge search also found.
+    hidden = {"address": "", "detailed_address": None}
+    rows[0]["coordinates"], rows[2]["coordinates"] = ({"latitude": 51.22, "longitude": 4.40},
+                                                      {"latitude": 51.21, "longitude": 3.22})
+    rows += [{**place(6, "Thuis Brugge", "Brugge", ""), **hidden, "coordinates": {"latitude": 51.2, "longitude": 3.2}},
+             {**place(7, "Thuis Ver", "Brugge", ""), **hidden, "coordinates": {"latitude": 51.2, "longitude": 4.4}},
+             {**place(8, "Boekt Online", "Brugge", "8000"), "website": "https://jan.salonized.com/"},
+             {**place(9, "Boekt Ook", "Brugge", "8000"), "phone_international": "+32 470 11 22 38"},
+             {**place(10, "Gebeld", "Brugge", "8000"), "phone_international": "+32 470 11 22 40", "website": "https://x.salonized.com/"}]
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         use_data(tmp)
@@ -252,11 +376,33 @@ def test_filters():
             lead_list.hidden_sites = real
         with (tmp / "l.csv").open(encoding="utf-8-sig") as fh:
             built = {r["name"]: r for r in csvmod.DictReader(fh, delimiter=";")}
-        assert set(built) == {"Verf Brugge", "Piet"}
+        assert set(built) == {"Verf Brugge", "Piet", "Thuis Brugge", "Boekt Online", "Gebeld"}
+        assert built["Thuis Brugge"]["area"] == "near Brugge"
         assert built["Verf Brugge"]["phone"] == "0470 11 22 32" and built["Verf Brugge"]["rating"] == "4.5"
         assert built["Piet"]["phone"] == "+31 6 11223344"  # a Dutch number in Belgium keeps its +code
         shown = saved_searches(re.compile("brugge"), tmp / "app")
-        assert "painter in brugge, belgium: 4, " in shown and "antwerp" not in shown and "Schilder: 4" in shown
+        assert "painter in brugge, belgium: 9, " in shown and "antwerp" not in shown and "Schilder: 9" in shown
+        # A drop rule leaves a lead out with every listing of its phone, but never one the user worked on.
+        from openpyxl import load_workbook
+        (tmp / "Leads").mkdir()
+        sheet = load_workbook(tmp / "l.xlsx")
+        head = {c.value: c.column for c in sheet.active[1]}
+        for r in range(2, sheet.active.max_row + 1):
+            if sheet.active.cell(r, head["Business"]).value == "Gebeld":
+                sheet.active.cell(r, head["Status"]).value = "called"
+        sheet.save(tmp / "Leads/l.xlsx")
+        (tmp / "p.json").write_text(json.dumps({"rules": [
+            {"when": "books_online = yes", "drop": True, "why": "books online"}]}), encoding="utf-8")
+        real_info, company_info.site_info = company_info.site_info, lambda domains, *a, **k: {}
+        lead_list.hidden_sites = lambda leads: {}
+        try:
+            build(tmp / "l.csv", where=re.compile("brugge"), maps_results=tmp / "app", speed_top=0, dial_from="BE",
+                  profile=tmp / "p.json", history=tmp / "Leads", postcode=re.compile("^8"))
+        finally:
+            lead_list.hidden_sites, company_info.site_info = real, real_info
+        with (tmp / "l.csv").open(encoding="utf-8-sig") as fh:
+            names = [r["name"] for r in csvmod.DictReader(fh, delimiter=";")]
+        assert not {"Boekt Online", "Boekt Ook"} & set(names) and names[-1] == "Gebeld"
 
 
 def test_dialable():
@@ -335,7 +481,8 @@ def test_phone():
 
 
 if __name__ == "__main__":
-    for test in (test_load, test_score, test_profile, test_maps_extras, test_site_signs, test_call_results, test_filters,
+    for test in (test_load, test_score, test_profile, test_maps_extras, test_site_signs, test_books_online,
+                 test_booking_hints, test_site_under_a_path, test_towns, test_call_results, test_filters,
                  test_domain_guesses, test_dialable, test_emails_and_names,
                  test_recheck, test_review_fixes, test_phone):
         test()
