@@ -1,0 +1,65 @@
+Website leads
+Copyright (C) 2026 Robbe Heynderickx
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License, version 3 only
+(AGPL-3.0-only). The full text is in the LICENSE file.
+
+--------------------------------------------------------------------------------
+
+Based on Sellbird
+
+This project is a modified copy of part of Sellbird (https://github.com/ethanplusai/sellbird),
+taken from commit 6b118c61ce5a855268708a26264b0288fe2ee258 (December 2026) and changed
+in December 2026. It is not Sellbird and is not made or endorsed by its authors.
+
+Taken from Sellbird, with changes:
+- public_http.py     from sellbird/public_http.py, unchanged
+- web.py             from sellbird/collectors/profile.py (page fetching and bot-check detection)
+- maps.py            from sellbird/collectors/discover.py (Google Maps Extractor import, junk and
+                     platform filters, domain rules) and its database merge step, rewritten
+                     without a database and made region-independent
+- company_info.py    from a local patch to Sellbird (website facts, BTW numbers, hidden sites)
+- lead_list.py       from a local patch to Sellbird (scoring and the call list), rewritten
+                     without Sellbird's database
+- lead_xlsx.py       from a local patch to Sellbird (the Excel file)
+
+Sellbird's notice follows, as it requires.
+
+--------------------------------------------------------------------------------
+
+Sellbird (formerly Harvey)
+Copyright (C) 2026 Voyage Studios LLC, doing business as Sellbird, and the Sellbird contributors
+
+Starting with version 0.4.0, Sellbird is licensed under the GNU Affero
+General Public License, version 3 only (AGPL-3.0-only). The full text is in
+the LICENSE file.
+
+Versions up to and including 0.3.x were released as Harvey under the MIT
+License. Those releases, and the code and contributions they contain, remain
+available under the MIT License. As that license requires, its notice is kept
+below and applies to that earlier code.
+
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2026 Ethan Rogers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -1,0 +1,152 @@
+"""Reading a business's public website, the way Sellbird's profile collector reads it.
+
+Copied from Sellbird's collectors/profile.py: the same browser identity, timeouts,
+bot-challenge detection and http/https/www fallbacks. Sellbird is AGPL-3.0; see LICENSE.
+"""
+from __future__ import annotations
+
+import logging
+import random
+import re
+from urllib.parse import urlparse
+
+import httpx
+
+from public_http import public_http_client
+
+logger = logging.getLogger("leads.web")
+
+USER_AGENTS = [
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
+]
+
+TIMEOUT = httpx.Timeout(connect=8.0, read=12.0, write=8.0, pool=8.0)
+
+BOOKING_HINTS = (r"calendly\.com", r"acuityscheduling", r"schedulicity",
+                 r"squareup\.com/appointments", r"setmore", r"book(ing)?[-_]?now",
+                 r"schedule[-_]?(an?[-_])?(appointment|estimate|consultation)",
+                 r"housecallpro", r"getjobber\.com", r"servicetitan",
+                 # used in Belgium, the Netherlands and France
+                 r"salonkee|treatwell|planity|booksy|fresha\.com|salonized|optios\.net|crossuite",
+                 r"progenda|doctoranytime|doctena|doctolib|qinobi|rosa\.be|simplybook|appointlet",
+                 r"online[ -](een )?(afspra|agenda|boek|reserver)|boek nu|/book-online|\.as\.me\b",
+                 r"(afspraak|afspraken)( maken)? online|rendez-vous en ligne")
+
+
+def _strip_code(html: str) -> str:
+    """Remove script/style/comments BEFORE any text regex.
+
+    Skipping this is how you end up with contacts named 'return value instan'
+    whose title is CEO — minified JS read as prose.
+    """
+    html = re.sub(r"(?is)<script\b.*?</script>", " ", html)
+    html = re.sub(r"(?is)<style\b.*?</style>", " ", html)
+    html = re.sub(r"(?s)<!--.*?-->", " ", html)
+    return html
+
+
+# Signals that a response is a block / bot-challenge rather than real content.
+# Strong markers only ever appear on a challenge page. Weak ones ("captcha")
+# also appear on real pages that load reCAPTCHA for a contact form, so they
+# count only in the visible text of a short page.
+_BLOCK_MARKERS = (
+    "unusual traffic",
+    "detected unusual activity",
+    "/sorry/index",
+    "/.well-known/sgcaptcha",       # SiteGround's bot challenge (served as a 202)
+    "cf-chl-", "cf_chl_opt",        # Cloudflare's interstitial
+    "px-captcha",                   # PerimeterX / HUMAN
+    "_incapsula_resource", "incapsula incident id",
+    "sucuri website firewall",
+)
+_BLOCK_TITLES = (
+    "just a moment", "attention required", "access denied",
+    "access to this page has been denied", "are you a robot", "security check",
+    "verify you are human", "human verification", "bot verification",
+    "ddos protection", "ddos-guard", "one more step",
+)
+_WEAK_BLOCK_MARKERS = (
+    "captcha", "are you a robot", "verify you are human", "access denied",
+    "enable javascript and cookies to continue",
+)
+
+
+
+def looks_like_challenge(text: str, status: int = 200) -> bool:
+    """A bot challenge or block page — not a real page that happens to load
+    reCAPTCHA for its contact form (reading that as "blocked" would lose the
+    whole site). Ordinary words ("access denied", "protected
+    by reCAPTCHA") only count on a short page served as an error or 202."""
+    if not text:
+        return False
+    head = text[:6000]
+    low = head.lower()
+    if any(marker in low for marker in _BLOCK_MARKERS):
+        return True
+    title = re.search(r"(?is)<title[^>]*>(.*?)</title>", head)
+    if title and any(t in title.group(1).strip().lower() for t in _BLOCK_TITLES):
+        return True
+    if status in (202, 403, 429, 503) and len(text) < 15000:
+        visible = re.sub(r"(?s)<[^>]+>", " ", _strip_code(text)).lower()
+        return any(marker in visible for marker in _WEAK_BLOCK_MARKERS)
+    return False
+
+
+class Fetcher:
+    """Fetches a business's public pages, with the same headers and fallbacks for every site."""
+
+    def __init__(self):
+        self._client: httpx.AsyncClient | None = None
+        # Hosts that answered with a bot challenge (SiteGround's 202,
+        # Cloudflare's "Just a moment...") rather than a page.
+        self.challenged: set[str] = set()
+
+    async def __aenter__(self):
+        self._client = public_http_client(
+            timeout=TIMEOUT,
+            headers={"User-Agent": random.choice(USER_AGENTS),
+                     "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+        )
+        return self
+
+    async def __aexit__(self, *exc):
+        if self._client:
+            await self._client.aclose()
+
+    async def _get(self, url: str) -> str:
+        try:
+            resp = await self._client.get(url)
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:  # InvalidURL: a malformed redirect
+            logger.debug(f"fetch failed {url}: {e}")
+            return ""
+        if resp.status_code in (200, 202, 403, 429, 503) and looks_like_challenge(
+                resp.text or "", resp.status_code):
+            self.challenged.add(urlparse(url).netloc.lower().removeprefix("www."))
+            return ""
+        if resp.status_code != 200:
+            return ""
+        ctype = resp.headers.get("content-type", "")
+        if "html" not in ctype and "xml" not in ctype and "text" not in ctype:
+            return ""
+        return resp.text
+
+    async def _resolve_site(self, domain: str) -> tuple[str, str]:
+        """Return (working base url, homepage html), or ("", "") if none work.
+
+        Tries https/http and bare/www variants — a plain https guess marks
+        plenty of live, real small-business sites "unreachable" simply
+        because they never got a TLS cert, or only answer on www.
+        """
+        for base in (
+            f"https://{domain}", f"https://www.{domain}",
+            f"http://{domain}", f"http://www.{domain}",
+        ):
+            html = await self._get(base)
+            if html:
+                return base, html
+            if domain.lower().removeprefix("www.") in self.challenged:
+                break       # every variant lands on the same challenge
+        return "", ""

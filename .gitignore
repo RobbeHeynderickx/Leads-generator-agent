@@ -1,0 +1,10 @@
+# Your own data: cached websites, hand-recorded company facts, imports and built lists.
+data/
+exports/
+
+.venv/
+__pycache__/
+.pytest_cache/
+*.part
+*.pyc
+~$*.xlsx

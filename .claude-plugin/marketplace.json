@@ -1,0 +1,12 @@
+{
+  "name": "website-leads",
+  "owner": { "name": "Robbe Heynderickx", "url": "https://github.com/RobbeHeynderickx" },
+  "metadata": { "description": "Find the local businesses most likely to buy what you sell, anywhere, and get a scored call list." },
+  "plugins": [
+    {
+      "name": "leads",
+      "source": "./",
+      "description": "Find the local businesses most likely to buy what you sell, anywhere, and get a scored call list in Excel."
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "product": "Websites",
+  "customer": "A local business that is busy and well liked but has no website, or one that is broken or outdated: many good, recent reviews, an owner who manages the Maps profile and answers a mobile number.",
+  "search": "Local trades and practices: painters, roofers, electricians, plumbers, gardeners, GPs, physios, dentists and the like. No shops, chains, hospitals or large institutions.",
+  "caps": {"site": 35},
+  "rules": [
+    {"when": "site = social", "points": 45, "why": "only a {site_page} page"},
+    {"when": "site = none", "points": 40, "why": "no website"},
+
+    {"when": "gaps ~ ^site under construction", "points": 30, "group": "site"},
+    {"when": "gaps ~ ^site did not load", "points": 20, "group": "site"},
+    {"when": "gaps ~ ^not mobile-friendly", "points": 15, "group": "site"},
+    {"when": "gaps ~ ^slow on phones", "points": 10, "group": "site"},
+    {"when": "gaps ~ ^no https", "points": 10, "group": "site"},
+    {"when": "gaps ~ ^copyright", "points": 10, "group": "site"},
+    {"when": "gaps ~ ^no online booking", "points": 10, "group": "site"},
+    {"when": "gaps ~ ^site looks stale", "points": 10, "group": "site"},
+
+    {"when": "reviews >= 100", "points": 30, "band": "reviews", "why": "{reviews} reviews"},
+    {"when": "reviews >= 40", "points": 25, "band": "reviews", "why": "{reviews} reviews"},
+    {"when": "reviews >= 20", "points": 20, "band": "reviews", "why": "{reviews} reviews"},
+    {"when": "reviews >= 10", "points": 12, "band": "reviews", "why": "{reviews} reviews"},
+    {"when": "reviews >= 5", "points": 6, "band": "reviews", "why": "{reviews} reviews"},
+
+    {"when": "reviews >= 5 and rating >= 4.5", "points": 10, "band": "rating", "why": "rated {rating:g}"},
+    {"when": "reviews >= 5 and rating >= 4.0", "points": 5, "band": "rating", "why": "rated {rating:g}"},
+
+    {"when": "review_days <= 365", "points": 5, "why": "reviewed in the last year"},
+    {"when": "claimed", "points": 10, "why": "owner manages the Maps profile"},
+
+    {"when": "phone = mobile", "points": 10, "band": "phone", "why": "mobile number"},
+    {"when": "phone = other", "points": 5, "band": "phone", "why": ""},
+
+    {"when": "reviews < 5", "max": 65}
+  ]
+}

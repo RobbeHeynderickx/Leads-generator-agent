@@ -1,0 +1,8 @@
+{
+  "name": "leads",
+  "version": "1.1.0",
+  "description": "Find the local businesses most likely to buy what you sell, anywhere, and get a scored call list in Excel from Google Maps results.",
+  "author": { "name": "Robbe Heynderickx", "url": "https://github.com/RobbeHeynderickx" },
+  "license": "AGPL-3.0-only",
+  "keywords": ["leads", "sales", "google-maps", "websites", "prospecting"]
+}
