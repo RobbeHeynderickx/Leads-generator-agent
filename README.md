@@ -1,6 +1,20 @@
-# Leads
+# Leads: a lead generation plugin for Claude Code
 
-Find the local businesses most likely to buy what you sell, anywhere in the world, and get a scored call list in Excel.
+**Find the local businesses most likely to buy what you sell, anywhere in the world, and get a scored call list in Excel.**
+
+```
+/leads:leads websites for dentists and physiotherapists in Gent and surroundings
+```
+
+What the list looks like (invented businesses, a few of the columns):
+
+| Score | Priority | Business | Why it scored |
+|---|---|---|---|
+| 100 | call first | Example Dental | no website, 48 reviews at 4.8, a recent review, owner manages the profile, mobile number |
+| 80 | good | Sample Physio | only a Facebook page, 23 reviews at 4.2, a recent review, landline |
+| 57 | later | Demo Orthodontics | site not mobile-friendly and without https, 14 reviews at 4.6, a recent review, landline |
+
+[Install it](#install): you need Python 3.11+ and the free Google Maps Extractor app.
 
 You say what you sell. Claude describes the customer most likely to buy it, and you correct that until it fits. Then you name an area ("Lyon", "Austin and Dallas", "Gent and surroundings"). The tool takes the businesses Google Maps lists there, checks each one's website, and ranks them by how close they are to that ideal customer. It started as a tool for selling websites, and that profile is built in: no site, or a broken, slow or outdated one, and a busy, reachable business. The list comes out as an Excel file with, for each lead:
 - the reason for its score;
